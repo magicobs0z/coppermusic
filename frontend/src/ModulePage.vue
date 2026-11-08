@@ -23,7 +23,7 @@ import {
   Trash2,
 } from "@lucide/vue";
 
-import { useI18n } from "../../../CopperCore/frontend/src/i18n";
+import { useI18n } from "./i18n";
 import { isDemoApiError, MODULE_ID, MODULE_I18N_NAMESPACE, type DemoNote } from "./api";
 import { useModuleState } from "./composables/useModuleState";
 import ModuleEmptyState from "./components/ModuleEmptyState.vue";

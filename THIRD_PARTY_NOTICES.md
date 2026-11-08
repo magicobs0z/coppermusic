@@ -30,16 +30,17 @@
 
 | 组件 | 用途 | 许可 | 来源 |
 |---|---|---|---|
-| `tauri` | 模块对内核暴露 Tauri 命令所需的宿主框架绑定 | MIT 或 Apache-2.0（双许可） | https://github.com/tauri-apps/tauri |
-| `serde` / `serde_json` | `module.json` 反序列化与事件 / 意图负载的 JSON 处理 | MIT 或 Apache-2.0（双许可） | https://github.com/serde-rs/serde |
-| `log` | 模块日志输出（内核经 `tauri-plugin-log` 统一写出） | MIT 或 Apache-2.0（双许可） | https://github.com/rust-lang/log |
-| `copper-downloader` | 内核提供的下载引擎 crate（经 `CopperCore` 依赖链引入） | 见 `CopperCore` 仓库许可（GPL-3.0） | 本工作区 `CopperCore/` |
+| `copper-module-abi` | 版本化 Helper IPC / 插件 ABI；第一方源码快照 | 上游 Cargo `GPL-3.0`，许可正文 GPLv3-or-later；差异保留 | `vendor/copper-module-abi/PROVENANCE.json` 与所附原 LICENSE |
+| `serde` / `serde_json` | JSON 编解码 | MIT 或 Apache-2.0 | https://github.com/serde-rs/serde |
+| `thiserror` | 结构化错误 | MIT 或 Apache-2.0 | https://github.com/dtolnay/thiserror |
+| `libloading` | ABI 内的动态库加载器 | ISC | https://github.com/nagisa/rust_libloading |
+| `log` | 插件 stderr 日志 | MIT 或 Apache-2.0 | https://github.com/rust-lang/log |
 
 说明：
 
 - Rust 依赖的实际版本以 `src-tauri/Cargo.lock` 为准；本表只登记直接依赖与用途。
 - 传递依赖（transitive dependencies）的许可清单可由 `cargo metadata` 或 `cargo-license` 生成，随依赖变更更新。
-- 本模块后端 crate 以 **path 依赖**形态接入内核，随内核一起编译（阶段一），因此其依赖树与内核依赖树合并。
+- 后端仅依赖仓库内 vendor ABI，不链接内核/Tauri/下载引擎。原模板MIT与ABI GPL声明分别保留；组合发布限制见 DISTRIBUTION_NOTICE.md。
 
 **GPL 传染性提示**：内核 `CopperCore` 采用 GPL-3.0 许可。若模块以源码依赖形态与内核一起编译、或链接到 GPL 许可的 crate（如 `copper-downloader`），模块整体许可须与 GPL 兼容。模板自身的 `MIT` 许可在**独立分发骨架源码**的场景下成立；模块作者在接入内核编译前须自行确认许可兼容性。此类模块需在提审时显式说明，由维护者单独评估（主仓库 `docs/cgl-models.md` 3.3）。
 
@@ -53,7 +54,6 @@
 |---|---|---|---|
 | `vue` | 前端框架（Vue 3） | MIT | https://github.com/vuejs/core |
 | `vue-router` | 模块路由 | MIT | https://github.com/vuejs/router |
-| `@tauri-apps/api` | 内核命令调用与事件监听的官方 JS 绑定 | MIT 或 Apache-2.0（双许可） | https://github.com/tauri-apps/tauri |
 | `@lucide/vue` | **图标库**：界面全部图标 | **ISC** | https://github.com/lucide-icons/lucide |
 
 ### 开发依赖

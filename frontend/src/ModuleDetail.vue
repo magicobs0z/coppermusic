@@ -8,7 +8,7 @@ import { computed, onMounted, onUnmounted, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { AlertTriangle, ArrowLeft, Loader2, RefreshCw, StickyNote } from "@lucide/vue";
 
-import { useI18n } from "../../../CopperCore/frontend/src/i18n";
+import { useI18n } from "./i18n";
 import { isDemoApiError } from "./api";
 import { useModuleState } from "./composables/useModuleState";
 import ModuleEmptyState from "./components/ModuleEmptyState.vue";

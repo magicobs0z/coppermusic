@@ -20,8 +20,8 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 # 插件 ABI 与宿主 IPC 契约：内核、helper 进程与模块模板共享同一份定义。
-# 路径说明：本文件位于 <root>/src-tauri/，故上溯两级即仓库根，再进 CopperCore。
-copper-module-abi = { path = "../../CopperCore/copper-module-abi" }
+# ABI source is vendored with provenance; no sibling checkout is required.
+copper-module-abi = { path = "../vendor/copper-module-abi" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"

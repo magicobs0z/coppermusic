@@ -1,15 +1,5 @@
-// 模块命令封装：全部经内核 `call` 调用，禁止裸调 invoke。
-//
-// 命令名与 Rust 侧 `src-tauri/src/commands.rs` 逐字一致；参数与返回类型用 camelCase
-// （后端 serde 已按 camelCase 重命名）。
-//
-// 重要现状（见 docs/cgl-models.md 2.7.7 / 3.4 G6）：
-// 内核的 `tauri::generate_handler![...]` 是**静态列表**，当前只注册了内核自身命令。
-// 附加模块声明的 `demo_tools_*` 命令尚未进入该列表，因此在阶段一被调用时，
-// Tauri 会以「命令未找到」失败。本文件把这类失败**归一化成可读的能力状态**，
-// 供页面如实展示「命令不可用」，绝不假装命令可用。
-
-import { KernelApiError, isKernelApiError, call } from "../../../CopperCore/frontend/src/api/core";
+// Module commands are scoped by the captured host bridge and sent via module_invoke.
+import { KernelApiError, isKernelApiError, call } from "./host";
 
 /** 模块 id（完整两段式，仅用于展示与唯一标识）。 */
 export const MODULE_ID = "copper-lamp.demo-tools";

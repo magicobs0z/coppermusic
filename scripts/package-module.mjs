@@ -180,6 +180,12 @@ function collectEntries({ manifest, backendPath, platform, frontendDist }) {
   // 3. 许可文件：合规要求（module.json.license 必须随包可见）。
   entries.push({ zipPath: "LICENSE", absPath: join(REPO_ROOT, "LICENSE"), required: true });
 
+  // Composition provenance is mandatory even for local validation packages.
+  for (const name of ["DISTRIBUTION_NOTICE.md", "THIRD_PARTY_NOTICES.md"]) {
+    entries.push({ zipPath: name, absPath: join(REPO_ROOT, name), required: true });
+  }
+  entries.push({ zipPath: "licenses/copper-module-abi-LICENSE", absPath: join(REPO_ROOT, "vendor/copper-module-abi/LICENSE"), required: true });
+
   // 4. 后端产物。
   entries.push({
     zipPath: posix.join("backend", basename(backendPath)),

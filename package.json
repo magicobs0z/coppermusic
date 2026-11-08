@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "description": "cgl-models 模块模板：附加模块的骨架、打包与提审脚本入口。模块自身版本号的唯一数据源是 module.json。",
+  "description": "cgl-modles 独立附加模块模板：Helper ABI 与宿主前端桥。",
   "scripts": {
     "dev": "vite --config vite.config.ts",
     "build:frontend": "vue-tsc --noEmit -p tsconfig.json && vite build --config vite.config.ts",
@@ -19,7 +19,6 @@
   },
   "dependencies": {
     "@lucide/vue": "^1.41.0",
-    "@tauri-apps/api": "^2",
     "vue": "^3.5.13",
     "vue-router": "^4.6.4"
   },

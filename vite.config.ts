@@ -6,8 +6,7 @@
 // `--outDir`，命令行会覆盖本配置，而 `--outDir` 是相对 Vite `root` 解析的，
 // 两处一旦不同就会产出「构建成功但打包找不到产物」的错位。
 //
-// 阶段一说明：内核当前只能静态编译内置模块，本 dist 用于「源码依赖形态」的分发与
-// 独立预览，不进入面向终端用户的一键安装链路（见 docs/cgl-models.md 2.9）。
+// Standalone ES module: Vue and router are provided by the launcher import map.
 
 import { fileURLToPath, URL } from "node:url";
 
@@ -37,7 +36,7 @@ export default defineConfig(() => ({
     rollupOptions: {
       // vue / vue-router / @tauri-apps/api 由宿主 Shell 提供，不重复打包进模块产物，
       // 否则同一份运行时被加载两次会导致响应式与路由实例分叉。
-      external: ["vue", "vue-router", "@tauri-apps/api", "@tauri-apps/api/core", "@tauri-apps/api/event"],
+      external: ["vue", "vue-router"],
       output: {
         assetFileNames: "assets/[name][extname]",
         chunkFileNames: "assets/[name]-[hash].js",

@@ -8,20 +8,20 @@
 //   **绝不进入 i18n 键**；
 // - i18n 命名空间为单段 `demo-tools`，`t()` 键一律 `module.demo-tools.<扁平键>`。
 //
-// 阶段一说明：内核当前只能静态编译内置模块，本包以「源码依赖」形态分发，
-// 经相对路径直接引用内核注册表（模板仓库与 CopperCore 同级于 CopperGolem 下）。
+// External modules register through the captured host bridge, never a private registry.
 
 import { Puzzle } from "@lucide/vue";
 
-import { registerModule } from "../../../CopperCore/frontend/src/modules/registry";
+import { moduleHost } from "./host";
+import zhCN from "./locales/zh-CN.json";
+import enUS from "./locales/en-US.json";
 
 import "./styles/module.css";
 
-registerModule({
+moduleHost.registerI18n({ "zh-CN": zhCN, "en-US": enUS });
+moduleHost.registerModule({
   // 完整 id：唯一标识（不是 i18n 命名空间）。
-  id: "copper-lamp.demo-tools",
   nav: {
-    id: "copper-lamp.demo-tools",
     path: "/demo-tools",
     // 键前缀用 i18n_namespace（demo-tools），不是完整 id。
     titleKey: "module.demo-tools.navTitle",

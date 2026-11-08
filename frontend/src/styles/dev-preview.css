@@ -24,7 +24,9 @@
   gap: var(--copper-space-3);
   height: var(--copper-titlebar-h);
   padding: 0 var(--copper-space-4);
-  border-bottom: 1px solid var(--copper-border);
+
+  border: none;
+  box-shadow: 0 2px 10px color-mix(in srgb, var(--copper-text) 6%, transparent);
   background: var(--copper-surface);
   flex: 0 0 auto;
 }

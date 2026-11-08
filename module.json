@@ -14,7 +14,7 @@
   "license": "MIT",
   "version": "0.1.0",
   "platforms": ["windows-x86_64"],
-  "launcher": { "min": "0.1.0", "max": null },
+  "launcher": { "min": "0.0.3", "max": null },
   "api_version": 1,
   "backend": {
     "crate": "copper-module-demo",
@@ -28,6 +28,6 @@
   "icon": "assets/icon.svg",
   "category": "utility",
   "keywords": ["demo", "template", "示例"],
-  "homepage": "https://github.com/copper-lamp/cgl-models",
+  "homepage": "https://github.com/copper-lamp/cgl-modles",
   "changelog": "CHANGELOG.md"
 }

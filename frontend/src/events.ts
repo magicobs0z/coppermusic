@@ -6,7 +6,7 @@
 //
 // 所有订阅函数返回 `Unlisten`，调用方必须在卸载时调用，避免监听泄漏。
 
-import { listen } from "@tauri-apps/api/event";
+import { moduleHost } from "./host";
 
 import type { DemoActivity } from "./api";
 
@@ -35,14 +35,14 @@ export interface KernelDownloadStatusPayload {
 
 /** 订阅模块活动事件（后端 `demo-tools.activity`）。 */
 export function onDemoActivity(handler: (activity: DemoActivity) => void): Promise<Unlisten> {
-  return listen<DemoActivity>(DEMO_ACTIVITY_EVENT, (e) => handler(e.payload));
+  return moduleHost.listen<DemoActivity>(DEMO_ACTIVITY_EVENT, (e) => handler(e.payload));
 }
 
 /** 订阅内核下载状态事件（后端 `download.status`）。 */
 export function onKernelDownloadStatus(
   handler: (task: KernelDownloadStatusPayload) => void,
 ): Promise<Unlisten> {
-  return listen<KernelDownloadStatusPayload>(KERNEL_DOWNLOAD_STATUS_EVENT, (e) =>
+  return moduleHost.listen<KernelDownloadStatusPayload>(KERNEL_DOWNLOAD_STATUS_EVENT, (e) =>
     handler(e.payload),
   );
 }
