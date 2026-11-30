@@ -11,7 +11,7 @@
 //   node scripts/validate-manifest.mjs --expect-version 0.1.0   # 校验版本与 tag 一致
 //   node scripts/validate-manifest.mjs --json              # 机器可读输出
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 import {
@@ -26,7 +26,6 @@ import {
   parseArgs,
   readManifest,
   readSchema,
-  tablePrefixOfId,
 } from "./lib/paths.mjs";
 
 const args = parseArgs(process.argv.slice(2));
@@ -37,39 +36,22 @@ function report(code, message) {
   problems.push({ code, message });
 }
 
-/**
- * 用 Ajv 按 module.schema.json 校验。
- *
- * Ajv 是 devDependency：模板作者可能不装 node_modules 就跑脚本，此时退化为
- * 「内置语义校验」并在结果里明确标注 schema 校验被跳过，而不是静默通过。
- */
+/** 用 Ajv 按 module.schema.json 校验：未安装依赖时必须失败。 */
 async function validateWithSchema(manifest) {
   let Ajv;
-  let addFormats;
   try {
     ({ default: Ajv } = await import("ajv/dist/2020.js"));
   } catch {
-    report(
-      "schema.skipped",
-      "未安装 ajv，已跳过 JSON Schema 校验（请执行 npm install 后重跑）；下方语义校验仍已执行",
-    );
-    return;
+    report("schema.missing", "未安装 ajv；请执行 npm ci 后重跑，未完成清单校验");
+    return false;
   }
-  try {
-    ({ default: addFormats } = await import("ajv-formats"));
-  } catch {
-    addFormats = null;
+  const validate = new Ajv({ allErrors: true, strict: false }).compile(readSchema());
+  if (validate(manifest)) return true;
+  for (const err of validate.errors ?? []) {
+    const where = err.instancePath || "(根)";
+    report("schema.invalid", `schema 校验失败 ${where}: ${err.message}`);
   }
-
-  const ajv = new Ajv({ allErrors: true, strict: false });
-  if (addFormats) addFormats(ajv);
-  const validate = ajv.compile(readSchema());
-  if (!validate(manifest)) {
-    for (const err of validate.errors ?? []) {
-      const where = err.instancePath || "(根)";
-      report("schema.invalid", `schema 校验失败 ${where}: ${err.message}`);
-    }
-  }
+  return false;
 }
 
 /** schema 之外的语义检查：链路强依赖、但 JSON Schema 表达不了的规则。 */
@@ -91,41 +73,24 @@ function validateSemantics(manifest) {
     );
   }
 
-  // 3. 后端产物名必须与 crate 名自洽，否则打包矩阵会找不到产物。
-  const crate = manifest.backend?.crate;
-  if (typeof crate === "string") {
-    const expectedStem = crate.replace(/-/g, "_");
-    const glob = manifest.backend?.artifact_glob ?? "";
-    const okExt = /\.(dll|so)$/.test(glob);
-    if (!glob.includes(expectedStem)) {
-      report(
-        "backend.artifact_glob_mismatch",
-        `backend.artifact_glob("${glob}")不含 crate 名派生的产物名("${expectedStem}")`,
-      );
-    }
-    if (!okExt) {
-      report("backend.artifact_glob_ext", `backend.artifact_glob("${glob}")未以 .dll / .so 结尾`);
-    }
-  }
-
-  // 4. 权限枚举必须逐项合法（schema 已限制，这里给出可读的越权名提示）。
+  // 3. 权限枚举必须逐项合法（schema 已限制，这里给出可读的越权名提示）。
   for (const p of manifest.permissions ?? []) {
     if (!PERMISSIONS.includes(p)) {
       report("permissions.unknown", `permissions 含未知名 "${p}"，权威枚举共 ${PERMISSIONS.length} 项`);
     }
   }
 
-  // 5. 图标必须落在仓库内且真实存在（禁止外链）。
+  // 4. 图标必须落在仓库内且真实存在（禁止外链）。
   const icon = manifest.icon;
   if (typeof icon === "string") {
     if (/^[a-z]+:\/\//i.test(icon)) {
       report("icon.remote", "icon 禁止外链，必须是 module.json 同级的相对路径");
-    } else if (!existsSync(join(REPO_ROOT, icon))) {
+    } else if (!existsSync(join(REPO_ROOT, icon)) || !statSync(join(REPO_ROOT, icon)).isFile()) {
       report("icon.missing", `icon 指向的文件不存在：${icon}`);
     }
   }
 
-  // 6. license 一致性：module.json / LICENSE / README 四处必须一致（此处查前三处）。
+  // 5. 确认仓库有 LICENSE，README 也明确声明清单中的 license。
   const licenseFile = join(REPO_ROOT, "LICENSE");
   if (!existsSync(licenseFile)) {
     report("license.missing_file", "缺少 LICENSE 文件（module.json.license 须与仓库 LICENSE 一致）");
@@ -138,22 +103,15 @@ function validateSemantics(manifest) {
     }
   }
 
-  // 7. changelog 路径必须存在（提审 bot 要读取其内容）。
+  // 6. changelog 路径必须存在（提审 bot 要读取其内容）。
   if (typeof manifest.changelog === "string" && !existsSync(join(REPO_ROOT, manifest.changelog))) {
     report("changelog.missing", `changelog 指向的文件不存在：${manifest.changelog}`);
-  }
-
-  // 8. 平台与后端产物扩展名必须自洽（Windows 用 .dll，*nix 用 .so）。
-  const glob = manifest.backend?.artifact_glob ?? "";
-  const onlyWindows = (manifest.platforms ?? []).every((p) => p.startsWith("windows-"));
-  if (onlyWindows && !glob.endsWith(".dll")) {
-    report("backend.platform_ext", `platforms 仅含 Windows，但 artifact_glob 不是 .dll：${glob}`);
   }
 }
 
 /** 语言包键集一致性：zh-CN 与 en-US 必须完全一致（缺键会回退成另一语言或键名）。 */
-function validateLocales(manifest) {
-  const dir = join(REPO_ROOT, "frontend", "src", "locales");
+function validateLocales() {
+  const dir = join(REPO_ROOT, "src", "locales");
   const locales = ["zh-CN", "en-US"];
   const packs = {};
   for (const locale of locales) {
@@ -174,7 +132,7 @@ function validateLocales(manifest) {
     const pack = packs[locale];
     if (pack === null || typeof pack !== "object" || Array.isArray(pack)) {
       report("locales.not_flat", `${locale}.json 必须是扁平键对象（禁止再套一层 id 对象）`);
-      continue;
+      return;
     }
     for (const [key, value] of Object.entries(pack)) {
       if (key.includes(".")) {
@@ -183,8 +141,8 @@ function validateLocales(manifest) {
           `${locale}.json 的键 "${key}" 含点号：语言包为扁平键，命名空间由内核按 i18n_namespace 挂载`,
         );
       }
-      if (typeof value !== "string") {
-        report("locales.nested", `${locale}.json 的键 "${key}" 不是字符串（语言包必须是扁平键 -> 字符串）`);
+      if (typeof value !== "string" || !value.trim()) {
+        report("locales.nested", `${locale}.json 的键 "${key}" 必须是非空字符串`);
       }
     }
   }
@@ -230,20 +188,20 @@ async function main() {
     fail(e.message);
   }
 
-  await validateWithSchema(manifest);
-  validateSemantics(manifest);
-  if (args.has("check-locales")) validateLocales(manifest);
+  if (await validateWithSchema(manifest)) validateSemantics(manifest);
+  if (args.has("check-locales")) validateLocales();
   validateVersion(manifest, expectedVersion);
 
-  // 平台数量与后端产物扩展名是打包矩阵的输入，单独回显便于排查。
+  // 分别回显归档格式、索引兼容 gate 和前端 SDK 版本，便于排查。
   const summary = {
     id: manifest.id,
     i18n_namespace: manifest.i18n_namespace,
     version: manifest.version,
+    schema_version: manifest.schema_version,
     api_version: manifest.api_version,
+    sdk_version: manifest.frontend?.sdk_version,
     platforms: manifest.platforms,
     permissions: manifest.permissions ?? [],
-    db_table_prefix: `module_${tablePrefixOfId(manifest.id)}_`,
     category: manifest.category,
     categories_ok: CATEGORIES.includes(manifest.category),
     platforms_ok: (manifest.platforms ?? []).every((p) => PLATFORMS.includes(p)),

@@ -1,0 +1,30 @@
+/* Standalone only: map browser system colors onto the theme tokens used by the addon. */
+:root {
+  color-scheme: light dark;
+  --copper-bg: Canvas;
+  --copper-text: CanvasText;
+  --copper-text-secondary: color-mix(in srgb, CanvasText 78%, Canvas);
+  --copper-surface: Canvas;
+  --copper-surface-2: color-mix(in srgb, CanvasText 8%, Canvas);
+  --copper-surface-3: ButtonFace;
+  --copper-accent: AccentColor;
+  --copper-accent-foreground: AccentColorText;
+  --copper-danger: LinkText;
+  --copper-shadow-subtle: 0 1px 3px color-mix(in srgb, CanvasText 22%, Canvas);
+  --copper-radius-sm: 6px;
+  --copper-radius-md: 10px;
+  --copper-radius-lg: 14px;
+  --copper-space-1: 4px;
+  --copper-space-2: 8px;
+  --copper-space-3: 12px;
+  --copper-space-4: 16px;
+  --copper-space-5: 24px;
+  --copper-font-size-sm: 13px;
+  --copper-font-size-lg: 18px;
+  --copper-font-size-xl: 24px;
+  --copper-page-pad-y: 24px;
+  --copper-page-pad-x: 28px;
+  --copper-control-h: 34px;
+}
+body { margin: 0; font: 14px system-ui, "Microsoft YaHei", sans-serif; color: var(--copper-text); background: var(--copper-bg); }
+.demo-preview__header { display: flex; min-height: 46px; align-items: center; justify-content: space-between; gap: var(--copper-space-2); padding: var(--copper-space-1) var(--copper-space-4); background: var(--copper-surface-2); }

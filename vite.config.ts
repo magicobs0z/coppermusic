@@ -1,41 +1,26 @@
-// 模块前端构建配置。
-//
-// 产物落点必须与 `module.json` 的 `frontend.dist` 逐字一致（当前为 `frontend/dist`）：
-// 打包脚本 `scripts/package-module.mjs` 按该字段定位前端产物并整目录搬进发布包
-// 的 `frontend/` 内。落点写在这里**且只写在这里**——若在 npm script 里再传
-// `--outDir`，命令行会覆盖本配置，而 `--outDir` 是相对 Vite `root` 解析的，
-// 两处一旦不同就会产出「构建成功但打包找不到产物」的错位。
-//
-// Standalone ES module: Vue and router are provided by the launcher import map.
-
-import { fileURLToPath, URL } from "node:url";
-
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import vue from "@vitejs/plugin-vue";
 import { defineConfig } from "vite";
 
-const root = fileURLToPath(new URL("./frontend", import.meta.url));
+const fromRoot = (path: string) => fileURLToPath(new URL(path, import.meta.url));
+const { frontend } = JSON.parse(readFileSync(fromRoot("./module.json"), "utf8"));
 
-export default defineConfig(() => ({
-  root,
+export default defineConfig({
   plugins: [vue()],
-
-  // 不要让 Vite 覆盖 Rust 的报错输出。
   clearScreen: false,
-
+  server: { port: 1520, strictPort: true },
   build: {
-    // 与 module.json 的 frontend.dist 逐字一致（frontend/dist）。
-    outDir: fileURLToPath(new URL("./frontend/dist", import.meta.url)),
+    outDir: fromRoot(`./${frontend.dist}`),
     emptyOutDir: true,
-    // 模块前端由内核 Shell 提供宿主页，产物按 library 方式产出，
-    // register 入口名与 module.json 的 frontend.register 对齐（register.js）。
     lib: {
-      entry: fileURLToPath(new URL("./frontend/src/register.ts", import.meta.url)),
+      entry: fromRoot("./src/register.ts"),
       formats: ["es"],
-      fileName: () => "register.js",
+      fileName: () => frontend.register,
+      cssFileName: "module",
     },
-    rollupOptions: {
-      // vue / vue-router / @tauri-apps/api 由宿主 Shell 提供，不重复打包进模块产物，
-      // 否则同一份运行时被加载两次会导致响应式与路由实例分叉。
+    rolldownOptions: {
+      // Keep the launcher's Vue and router singletons via the host import map.
       external: ["vue", "vue-router"],
       output: {
         assetFileNames: "assets/[name][extname]",
@@ -43,13 +28,4 @@ export default defineConfig(() => ({
       },
     },
   },
-
-  server: {
-    port: 1520,
-    strictPort: true,
-    watch: {
-      // 后端改动不由 Vite 处理。
-      ignored: ["**/src-tauri/**", "**/target/**"],
-    },
-  },
-}));
+});

@@ -1,12 +1,6 @@
 name: module-package
 
-# tag 触发：校验版本一致 -> 按平台矩阵构建 -> 打包 -> sha256 -> 上传 Release 资产。
-#
-# Helper cdylib + external frontend binary package. Public publication remains
-# blocked until combined-distribution licensing is explicitly resolved.
-#
-# 产物格式：`.cglm`（zip 容器）；每个 `.cglm` 附一个同名 `.sha256`。
-
+# Produce unsigned CI artifacts only. Public release remains a repository-owner decision.
 on:
   push:
     tags: ['v*']
@@ -18,112 +12,45 @@ on:
         type: string
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  verify:
-    runs-on: ubuntu-latest
+  package:
+    runs-on: windows-latest
     timeout-minutes: 15
     steps:
-      - name: 检出模块仓库
-        uses: actions/checkout@v4
-
-      - name: 安装 Node
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
           node-version: 24
-
-      - name: 安装前端依赖
-        run: npm install
-
-      - name: 校验 module.json 与 tag 一致
-        shell: bash
+          cache: npm
+      - run: npm ci
+      - name: 校验清单、语言包与版本
+        shell: pwsh
+        env:
+          REQUESTED_VERSION: ${{ inputs.version }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            VERSION="${{ github.event.inputs.version }}"
-          else
-            VERSION="${GITHUB_REF_NAME#v}"
-          fi
-          node scripts/validate-manifest.mjs --expect-version "$VERSION"
-
-      - name: 校验语言包键集一致
-        run: node scripts/validate-manifest.mjs --check-locales
-
-  package:
-    needs: verify
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: windows-x86_64
-            os: windows-latest
-            backend_glob: src-tauri/target/release/copper_module_demo.dll
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
-    steps:
-      - name: 检出模块仓库
-        uses: actions/checkout@v4
-
-      - name: 安装 Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: 24
-
-      - name: 安装 Rust 工具链
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: 安装前端依赖
-        run: npm install
-
-      - name: 构建前端
-        run: npm run build:frontend
-
-      - name: 构建后端（release）
-        run: cargo build --release --manifest-path src-tauri/Cargo.toml
-
-      - name: 生成发布包与 sha256
+          $version = if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
+            $env:REQUESTED_VERSION
+          } else {
+            $env:GITHUB_REF_NAME -replace '^v', ''
+          }
+          node scripts/validate-manifest.mjs --check-locales --expect-version "$version"
+      - run: npm run build
+      - run: npm test
+      - name: 打包清单声明的全部平台并校验哈希
         shell: pwsh
         run: |
-          node scripts/package-module.mjs `
-            --platform "${{ matrix.platform }}" `
-            --backend "${{ matrix.backend_glob }}" `
-            --out dist-package
-
-      - name: 校验发布包可与校验文件配对
-        shell: pwsh
-        run: |
-          node scripts/validate-release-assets.mjs `
-            --dir dist-package `
-            --assets "copper-lamp.demo-tools-$(node -p "require('./module.json').version")-${{ matrix.platform }}.cglm,copper-lamp.demo-tools-$(node -p "require('./module.json').version")-${{ matrix.platform }}.cglm.sha256"
-
-      - name: 上传构建产物
-        uses: actions/upload-artifact@v4
+          $manifest = Get-Content -Raw module.json | ConvertFrom-Json
+          foreach ($platform in $manifest.platforms) {
+            node scripts/package-module.mjs --platform $platform --out dist-package
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          npm run check:release -- --dir dist-package
+      - uses: actions/upload-artifact@v4
         with:
-          name: module-${{ matrix.platform }}
-          path: dist-package/*
-          if-no-files-found: error
-
-  publish:
-    needs: package
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - name: 阻断尚未确认的组合分发许可
-        run: |
-          echo "Public release blocked: template MIT plus vendored GPL ABI composition requires confirmed license metadata; see DISTRIBUTION_NOTICE.md." >&2
-          exit 1
-
-      - name: 下载全部平台构建产物
-        uses: actions/download-artifact@v4
-        with:
-          path: dist-package
-          merge-multiple: true
-
-      - name: 上传到 Release 资产
-        uses: softprops/action-gh-release@v2
-        with:
-          files: |
+          name: unsigned-module-packages
+          path: |
             dist-package/*.cglm
             dist-package/*.cglm.sha256
-          draft: false
-          generate_release_notes: false
+          if-no-files-found: error

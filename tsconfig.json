@@ -3,30 +3,33 @@
     "target": "ES2020",
     "useDefineForClassFields": true,
     "module": "ESNext",
-    "lib": ["ES2020", "DOM", "DOM.Iterable"],
+    "lib": [
+      "ES2020",
+      "DOM",
+      "DOM.Iterable"
+    ],
     "skipLibCheck": true,
-
-    /* Bundler 模式：由 Vite 负责实际打包，tsc 只做类型检查。 */
     "moduleResolution": "bundler",
     "allowImportingTsExtensions": true,
     "resolveJsonModule": true,
     "isolatedModules": true,
     "noEmit": true,
     "jsx": "preserve",
-
-    /* 严格模式：模板是给第三方开发者的起点，宁可在编译期报错。 */
     "strict": true,
     "noUnusedLocals": true,
     "noUnusedParameters": true,
     "noFallthroughCasesInSwitch": true,
-
-    "types": ["vite/client"]
+    "types": [
+      "vite/client"
+    ]
   },
   "include": [
-    "frontend/src/**/*.ts",
-    "frontend/src/**/*.d.ts",
-    "frontend/src/**/*.vue",
-    "frontend/src/**/*.json"
+    "src/**/*.ts",
+    "src/**/*.vue",
+    "src/**/*.json"
   ],
-  "exclude": ["node_modules", "dist", "target"]
+  "exclude": [
+    "node_modules",
+    "frontend/dist"
+  ]
 }

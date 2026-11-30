@@ -6,10 +6,9 @@ dist/
 frontend/dist/
 dist-package/
 
-# 库 crate 不提交 Cargo.lock（本 crate 是 lib，不是 bin）。
-# 设计文档 2.2 的目录树亦未列该文件：它随依赖解析生成，提交会让每次依赖变更
-# 都产生噪声 diff，且对「clone 后即可构建」无贡献。
-src-tauri/Cargo.lock
+# 保留本机生成的历史后端锁文件，不纳入此模板。
+/src-tauri/Cargo.lock
+/.test-package-*/
 
 # 提审中间产物（由 module-submit workflow 生成）
 .submit/

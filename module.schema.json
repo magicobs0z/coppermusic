@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://copper-lamp.github.io/cgl-models/module.schema.json",
   "title": "铜傀儡模块清单",
-  "description": "module.json 的唯一权威结构定义：编辑器内实时校验与 CI 校验共用同一份 schema。字段语义与 docs/cgl-models.md 2.3 字段表逐条对应。",
+  "description": "适用于同窗口前端模块（v3）的清单；编辑器与 CI 共用此定义。",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -17,7 +17,6 @@
     "platforms",
     "launcher",
     "api_version",
-    "backend",
     "frontend",
     "permissions",
     "icon",
@@ -26,13 +25,13 @@
   "properties": {
     "schema_version": {
       "type": "string",
-      "enum": ["1", "2"],
-      "description": "清单格式版本。新增必填字段时递增，内核按此判定兼容。v2 起支持可选的 `runtime` 声明；v1 清单仍原样可用。"
+      "const": "3",
+      "description": "同窗口前端模块清单格式，不得声明 backend 或 runtime。"
     },
     "id": {
       "type": "string",
       "pattern": "^[a-z0-9]+(-[a-z0-9]+)*(\\.[a-z0-9]+(-[a-z0-9]+)*)+$",
-      "description": "模块全局唯一标识，两段式 author.module。用途限于唯一标识 / 模块目录名 / DB scope；不用于 i18n 键，也不参与路由。"
+      "description": "模块全局唯一标识，亦用于安装目录、路由范围与模块专属存储。"
     },
     "i18n_namespace": {
       "type": "string",
@@ -54,24 +53,43 @@
     "i18n": {
       "type": "object",
       "description": "本地化覆盖：locale -> { display_name, description }。",
-      "propertyNames": { "pattern": "^[a-z]{2}-[A-Z]{2}$" },
+      "propertyNames": {
+        "pattern": "^[a-z]{2}-[A-Z]{2}$"
+      },
       "additionalProperties": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
-          "display_name": { "type": "string", "minLength": 1, "maxLength": 40 },
-          "description": { "type": "string", "minLength": 1, "maxLength": 400 }
+          "display_name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 40
+          },
+          "description": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 400
+          }
         }
       }
     },
     "author": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["name"],
+      "required": [
+        "name"
+      ],
       "properties": {
-        "name": { "type": "string", "minLength": 1 },
-        "email": { "type": "string" },
-        "url": { "type": "string" }
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "email": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        }
       },
       "description": "作者信息。提审时 contact 优先取 url，缺失取 email，二者皆缺则提审失败。"
     },
@@ -91,76 +109,64 @@
       "uniqueItems": true,
       "items": {
         "type": "string",
-        "enum": ["windows-x86_64", "windows-aarch64", "android-arm64", "linux-x86_64"]
+        "enum": [
+          "windows-x86_64",
+          "windows-aarch64",
+          "android-arm64",
+          "linux-x86_64"
+        ]
       },
       "description": "适配平台，权威枚举与 cgl-libs 逐字一致。声明了但产物缺失的平台，提审校验直接失败。"
     },
     "launcher": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["min"],
+      "required": [
+        "min"
+      ],
       "properties": {
-        "min": { "type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$" },
-        "max": { "type": ["string", "null"], "pattern": "^\\d+\\.\\d+\\.\\d+$" }
+        "min": {
+          "type": "string",
+          "pattern": "^\\d+\\.\\d+\\.\\d+$"
+        },
+        "max": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^\\d+\\.\\d+\\.\\d+$"
+        }
       },
       "description": "内核兼容区间。manifest 侧为嵌套形态，收录时由 bot 展平为 min_launcher / max_launcher。"
     },
     "api_version": {
       "type": "integer",
-      "enum": [1, 2],
-      "description": "模块 API 版本。1 = 基础契约；2 = 允许声明 `runtime`（内核派生并监管的模块专属运行时会话）。值须在内核当前支持的集合内，否则内核拒绝装载。"
-    },
-    "backend": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["crate", "entry", "artifact_glob"],
-      "properties": {
-        "crate": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$" },
-        "entry": { "type": "string", "minLength": 1 },
-        "artifact_glob": { "type": "string", "minLength": 1 }
-      },
-      "description": "后端 crate 声明：crate 名须与 src-tauri/Cargo.toml 的 name 一致，artifact_glob 供多平台打包矩阵替换。"
+      "const": 1,
+      "description": "收录索引兼容门槛，与前端 SDK 版本独立。"
     },
     "frontend": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["dist", "register"],
+      "required": [
+        "dist",
+        "register",
+        "sdk_version"
+      ],
       "properties": {
-        "dist": { "type": "string", "minLength": 1 },
-        "register": { "type": "string", "pattern": "^[A-Za-z0-9._-]+\\.js$" }
-      },
-      "description": "前端产物声明：dist 为构建目录，register 为注册入口的编译后模块名。"
-    },
-    "runtime": {
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["kind", "entry", "engines"],
-      "properties": {
-        "kind": {
+        "dist": {
           "type": "string",
-          "enum": ["node"],
-          "description": "运行时种类。当前仅支持 node。"
+          "pattern": "^(?:(?!\\.{1,2}(?:/|$))[A-Za-z0-9._-]+/)*(?!\\.{1,2}$)[A-Za-z0-9._-]+$"
         },
-        "entry": {
+        "register": {
           "type": "string",
-          "pattern": "^runtime/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$",
-          "description": "入口脚本的包内相对路径，必须位于 runtime/ 子目录内。该目录是发布包中唯一可被内核执行的代码位置。安全关键规则（拒绝 `..` 穿越、绝对路径、盘符）由内核执行，本 pattern 只拦常见笔误。"
+          "pattern": "^(?:(?!\\.{1,2}/)[A-Za-z0-9._-]+/)*[A-Za-z0-9._-]+\\.js$"
         },
-        "engines": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["node"],
-          "properties": {
-            "node": {
-              "type": "string",
-              "minLength": 1,
-              "description": "Node 的 semver 区间（如 \">=22.19.0\"）。运行时使用系统已安装的 Node，不随包分发也不自动下载；不满足即拒绝启动。"
-            }
-          },
-          "description": "解释器版本要求。"
+        "sdk_version": {
+          "type": "integer",
+          "const": 1
         }
       },
-      "description": "受监管运行时声明（可选）。一旦声明，内核负责定位运行时、校验版本、派生并监管会话；模块自身不启动进程，也不申请 `process:spawn`。声明它的清单必须把 schema_version 升到 \"2\" 且 api_version 升到 2。"
+      "description": "dist 为仓库内构建目录；register 为 dist 下的 ESM 入口，在包内对应 frontend/<register>；sdk_version 选择宿主 SDK。"
     },
     "permissions": {
       "type": "array",
@@ -205,12 +211,14 @@
             "type": "string",
             "pattern": "^(\\*|[a-z0-9]+(-[a-z0-9]+)*(\\.[a-z0-9]+(-[a-z0-9]+)*)*(\\.\\*)?)$",
             "maxLength": 128,
-            "not": { "const": "*" }
+            "not": {
+              "const": "*"
+            }
           },
           "description": "发布上界：支持 `<点分段名>.*` 与精确名，**不允许裸 `*`**——那等于允许模块以任意名字发布，包括冒充内核事件名（内核事件会被桥接到前端监听器）。空数组（默认）表示不发布任何事件。"
         }
       },
-      "description": "事件声明（订阅与发布**各自**的上界）。两个方向分开声明是必要的：能收某事件不代表能以它的名义发布。任一方向非空即视为申请内核的 `events` 能力。"
+      "description": "历史兼容元数据；SDK v1 不提供事件发布或订阅，本模板省略该字段。"
     },
     "intents": {
       "type": "array",
@@ -221,23 +229,32 @@
         "pattern": "^[a-z0-9]+(-[a-z0-9]+)*(\\.[a-z0-9]+(-[a-z0-9]+)*)+$",
         "maxLength": 128
       },
-      "description": "声明的意图处理器（上界），不允许通配。宿主在模块 start 成功后按本列表登记转发处理器：其他模块请求该意图时，宿主转成一次插件调用 `intent.<意图名>`。空数组（默认）表示不处理任何意图。"
+      "description": "历史兼容元数据；SDK v1 不提供意图处理器，本模板省略该字段。"
     },
     "icon": {
       "type": "string",
-      "pattern": "^assets/[A-Za-z0-9._/-]+$",
+      "pattern": "^assets/(?:(?!\\.{1,2}(?:/|$))[A-Za-z0-9._-]+/)*(?!\\.{1,2}$)[A-Za-z0-9._-]+$",
       "description": "模块图标：module.json 同级的相对路径，禁止外链。"
     },
     "category": {
       "type": "string",
-      "enum": ["utility", "automation", "content", "integration", "appearance"],
+      "enum": [
+        "utility",
+        "automation",
+        "content",
+        "integration",
+        "appearance"
+      ],
       "description": "分类枚举，决定模块列表页的分组。"
     },
     "keywords": {
       "type": "array",
       "maxItems": 10,
       "uniqueItems": true,
-      "items": { "type": "string", "minLength": 1 },
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
       "description": "检索关键字，提审进 cgl-libs 后用于列表搜索。"
     },
     "homepage": {
@@ -253,7 +270,8 @@
     "changelog": {
       "type": "string",
       "minLength": 1,
-      "description": "变更记录路径，默认 CHANGELOG.md。提审 bot 读取该文件内容并按 locale 归集为条目 changelog。"
+      "description": "变更记录路径，默认 CHANGELOG.md。提审 bot 读取该文件内容并按 locale 归集为条目 changelog。",
+      "pattern": "^(?:(?!\\.{1,2}(?:/|$))[A-Za-z0-9._-]+/)*(?!\\.{1,2}$)[A-Za-z0-9._-]+$"
     }
   }
 }

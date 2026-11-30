@@ -1,6 +1,6 @@
 // 路径解析与文件系统公共工具：模板内全部开发脚本共享。
 //
-// 动机：schema 校验、打包、提审、导入调试四条链路都要回答同一组问题——
+// 动机：schema 校验、打包、提审链路都要回答同一组问题——
 // 「仓库根在哪」「module.json 说什么」「产物在哪」「输出写哪」。
 // 若各脚本各写一份，字段语义很快会漂移，而这几条链路共用同一份契约（module.json），
 // 漂移的后果是打包能过、提审却失败。故收敛到本文件。
@@ -26,14 +26,6 @@ export const PLATFORMS = [
   "android-arm64",
   "linux-x86_64",
 ];
-
-/** 后端产物在各平台上的扩展名。 */
-export const BACKEND_EXT_BY_PLATFORM = {
-  "windows-x86_64": ".dll",
-  "windows-aarch64": ".dll",
-  "android-arm64": ".so",
-  "linux-x86_64": ".so",
-};
 
 /** 权限枚举（权威，共 9 项）。 */
 export const PERMISSIONS = [
@@ -64,11 +56,6 @@ export function derivePermissionSummary(permissions) {
     spawn_process: set.has("process:spawn"),
     write_outside_module_dir: set.has("filesystem:game-dir") || set.has("settings:write"),
   };
-}
-
-/** 把模块 id 转换为安全的表名前缀（`.` 与 `-` 换 `_`；SQLite 标识符不允许点号）。 */
-export function tablePrefixOfId(id) {
-  return id.replace(/[.-]/g, "_");
 }
 
 /** 读取并解析仓库根的 module.json。 */
@@ -146,17 +133,6 @@ export function listFilesRecursive(dir, base = dir) {
 /** 目录是否存在且非空。 */
 export function isNonEmptyDir(path) {
   return existsSync(path) && statSync(path).isDirectory() && readdirSync(path).length > 0;
-}
-
-/**
- * 把 `module.json` 的 `artifact_glob` 中的占位段替换为具体平台产物名。
- *
- * 模板的 glob 形如 `target/release/copper_module_demo.dll`；多平台矩阵下由调用方
- * 用 `--backend <实际路径>` 覆盖。这里只负责「glob 是否与 crate 名自洽」的自检。
- */
-export function expectedArtifactName(manifest, platform) {
-  const cratePath = manifest.backend.crate.replace(/-/g, "_");
-  return `${cratePath}${BACKEND_EXT_BY_PLATFORM[platform] ?? ""}`;
 }
 
 /** 把绝对路径转成相对仓库根的展示路径（越界时原样返回）。 */

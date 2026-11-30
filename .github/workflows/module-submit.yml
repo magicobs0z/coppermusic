@@ -26,6 +26,8 @@ jobs:
     steps:
       - name: 检出模块仓库
         uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name }}
 
       - name: 安装 Node
         uses: actions/setup-node@v4
@@ -33,31 +35,31 @@ jobs:
           node-version: 24
 
       - name: 安装前端依赖（提供 schema 校验所需依赖）
-        run: npm install
+        run: npm ci
 
       - name: 校验 module.json 与 Release tag 一致
-        run: node scripts/validate-manifest.mjs --expect-version "${{ github.event.release.tag_name }}"
-
-      - name: 拉取 Release 资产清单
         env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: node scripts/validate-manifest.mjs --check-locales --expect-version "${RELEASE_TAG#v}"
+
+      - name: 下载并校验 Release 资产（.cglm 与 .sha256）
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release view "${{ github.event.release.tag_name }}" \
-            --repo "${{ github.repository }}" \
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
             --json assets,publishedAt > release-assets.json
-
-      - name: 校验 Release 资产齐全（.cglm 与 .sha256 成对）
-        run: |
-          node scripts/validate-release-assets.mjs \
-            --gh-json release-assets.json \
-            --tag "${{ github.event.release.tag_name }}"
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern '*.cglm' --pattern '*.cglm.sha256' --dir dist-package
+          node scripts/validate-release-assets.mjs --tag "$RELEASE_TAG" --gh-json release-assets.json
+          node scripts/validate-release-assets.mjs --tag "$RELEASE_TAG" --dir dist-package
 
       - name: 生成 cgl-libs 收录条目与 PR 正文
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: |
-          node scripts/build-libs-entry.mjs \
-            --tag "${{ github.event.release.tag_name }}" \
-            --assets-json release-assets.json \
-            --out .submit
+          node scripts/build-libs-entry.mjs --tag "$RELEASE_TAG" \
+            --assets-json release-assets.json --dir dist-package --out .submit
 
       - name: 检出 cgl-libs
         uses: actions/checkout@v4

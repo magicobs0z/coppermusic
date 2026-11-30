@@ -15,7 +15,7 @@
 // 用法：
 //   node scripts/build-libs-entry.mjs --dry-run                       # 本地预览（不联网）
 //   node scripts/build-libs-entry.mjs --dry-run --dir dist-package    # 用本地资产
-//   node scripts/build-libs-entry.mjs --tag v0.1.0 --assets-json <gh-release.json> --out .submit
+//   node scripts/build-libs-entry.mjs --tag v0.1.0 --assets-json <gh-release.json> --dir dist-package --out .submit
 //   node scripts/build-libs-entry.mjs --check-idempotent --existing cgl-libs/modules/<range>.json
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -67,7 +67,7 @@ function buildSummary(manifest) {
   };
 }
 
-/** 本地资产信息（dry-run 时用于填 size / sha256 / url 占位）。 */
+/** 读取并核实本机归档及配对校验文件（CI 使用下载的资产）。 */
 function localAssetInfo(platform, dir) {
   if (!dir) return null;
   const abs = resolve(REPO_ROOT, dir);
@@ -77,6 +77,7 @@ function localAssetInfo(platform, dir) {
   if (!existsSync(assetPath) || !existsSync(checksumPath)) return null;
   const parsed = parseChecksumLine(readFileSync(checksumPath, "utf8"));
   if (!parsed) fail(`校验文件格式非法：${displayPath(checksumPath)}`);
+  if (parsed.fileName !== name) fail(`校验文件名与归档不匹配：${parsed.fileName}，应为 ${name}`);
   const actual = sha256File(assetPath);
   if (actual !== parsed.hex) {
     fail(`${name} 的校验值与校验文件不一致（实际 ${actual}，声明 ${parsed.hex}）`);
@@ -142,15 +143,18 @@ function main() {
       }
       sha256 = args.get("sha256-" + platform) ?? null;
       if (!sha256) {
-        // 线上由 bot 下载校验文件；dry-run 且无网络时退化为本地校验文件。
+        // CI 下载归档与校验文件；与本地干跑使用相同的字节校验。
         const local = localAssetInfo(platform, localDir);
         if (!local) {
           fail(
             `无法确定 ${assetName} 的 sha256：请传 --sha256-${platform} <hex> 或提供 --dir <本地产物目录>`,
           );
         }
+        if (size !== undefined && size !== local.size) {
+          fail(`Release 中 ${assetName} 的大小与下载文件不一致（Release ${size}，本地 ${local.size}）`);
+        }
         sha256 = local.sha256;
-        size = size ?? local.size;
+        size = local.size;
       }
     } else {
       const local = localAssetInfo(platform, localDir);

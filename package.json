@@ -3,24 +3,21 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "description": "cgl-modles 独立附加模块模板：Helper ABI 与宿主前端桥。",
+  "description": "铜傀儡同窗口附加模块模板：Vue 与 Copper Host SDK v1。",
   "scripts": {
-    "dev": "vite --config vite.config.ts",
-    "build:frontend": "vue-tsc --noEmit -p tsconfig.json && vite build --config vite.config.ts",
-    "build:backend": "cargo build --release --manifest-path src-tauri/Cargo.toml",
+    "dev": "vite --host 127.0.0.1",
+    "build:frontend": "npm run check:types && vite build",
     "build": "npm run build:frontend",
-    "package": "node scripts/package-module.mjs",
+    "package": "npm run schema:check && node scripts/package-module.mjs",
     "submit": "node scripts/build-libs-entry.mjs --dry-run --dir dist-package",
     "check:release": "node scripts/validate-release-assets.mjs",
-    "import:dev": "node scripts/import-dev-module.mjs",
-    "import:dev:watch": "node scripts/import-dev-module.mjs --watch",
     "schema:check": "node scripts/validate-manifest.mjs --check-locales",
-    "test": "node --test tests/*.spec.mjs"
+    "test": "node --test tests/*.spec.mjs",
+    "check:types": "vue-tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {
     "@lucide/vue": "^1.41.0",
-    "vue": "^3.5.13",
-    "vue-router": "^4.6.4"
+    "vue": "^3.5.13"
   },
   "devDependencies": {
     "@vitejs/plugin-vue": "^6.0.7",

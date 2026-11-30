@@ -1,41 +1,19 @@
 #!/usr/bin/env node
-// 模块打包器：收集前端 dist + 后端产物 + 图标 + 许可 -> `<id>-<version>-<platform>.cglm` -> sha256。
-//
-// 为什么自研而不是用 zip 命令行工具：发布包内部结构是**冻结契约**
-// （见 docs/cgl-models.md 2.9），且必须逐文件生成 `manifest.sha256` 供内核安装时逐项比对。
-// 依赖外部 zip 工具会让结构随平台漂移，无法在 CI 与本地复现同一份产物。
-//
-// 容器格式：`.cglm` 就是 zip（文件名承担类型标识作用），内部为下列布局：
-//   module.json            清单（与仓库根同名文件一致）
-//   manifest.sha256        包内逐文件校验清单
-//   icon.svg               图标（从 manifest.icon 复制到包根，便于列表预览快速读取）
-//   backend/<产物>         后端产物（阶段一为源码构建产物）
-//   frontend/**            前端构建产物
-//   LICENSE                许可文件（合规要求，随包分发）
-//
-// 用法：
-//   node scripts/package-module.mjs --platform windows-x86_64 --backend target/release/copper_module_demo.dll
-//   node scripts/package-module.mjs --platform windows-x86_64 --backend <path> --out dist-package
-//   node scripts/package-module.mjs --platform windows-x86_64 --backend <path> --frontend <dist 目录>
-//   node scripts/package-module.mjs --plan-only          # 只打印计划，不产物（CI 干跑）
-//
-// `--backend` / `--frontend` 是显式覆盖用的可测性入口（默认取 module.json 的
-// artifact_glob 与 frontend.dist），不会改变发布包的结构契约。
+// Schema v3: pack the built ES module and its assets into a reproducible, unsigned .cglm ZIP.
+// Usage: npm run package -- --platform windows-x86_64 [--out dist-package] [--plan-only]
 
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, statSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { basename, join, posix, resolve, sep } from "node:path";
+import Ajv from "ajv/dist/2020.js";
 
 import {
-  BACKEND_EXT_BY_PLATFORM,
   MANIFEST_FILE,
-  PACKAGE_EXT,
   PLATFORMS,
   REPO_ROOT,
   checksumFileName,
   checksumLine,
   displayPath,
-  expectedArtifactName,
   fail,
   info,
   isNonEmptyDir,
@@ -43,12 +21,16 @@ import {
   packageFileName,
   parseArgs,
   readManifest,
+  readSchema,
   sha256File,
   sha256Hex,
 } from "./lib/paths.mjs";
 
 const args = parseArgs(process.argv.slice(2));
 const planOnly = args.has("plan-only");
+if (process.argv.slice(2).some(arg => /^--(?:backend|runtime)(?:=|$)/.test(arg))) {
+  fail("v3 前端模块不接受 --backend 或 --runtime");
+}
 
 // ---------------------------------------------------------------- zip 写入
 
@@ -163,7 +145,7 @@ function crc32(buf) {
 // ---------------------------------------------------------------- 打包
 
 /** 递归收集待入包文件：返回 [{ zipPath, absPath }]。 */
-function collectEntries({ manifest, backendPath, platform, frontendDist }) {
+function collectEntries({ manifest, frontendDist }) {
   const entries = [];
 
   // 1. 清单本体：与仓库根同名文件一致，随包分发。
@@ -180,21 +162,11 @@ function collectEntries({ manifest, backendPath, platform, frontendDist }) {
   // 3. 许可文件：合规要求（module.json.license 必须随包可见）。
   entries.push({ zipPath: "LICENSE", absPath: join(REPO_ROOT, "LICENSE"), required: true });
 
-  // Composition provenance is mandatory even for local validation packages.
   for (const name of ["DISTRIBUTION_NOTICE.md", "THIRD_PARTY_NOTICES.md"]) {
     entries.push({ zipPath: name, absPath: join(REPO_ROOT, name), required: true });
   }
-  entries.push({ zipPath: "licenses/copper-module-abi-LICENSE", absPath: join(REPO_ROOT, "vendor/copper-module-abi/LICENSE"), required: true });
 
-  // 4. 后端产物。
-  entries.push({
-    zipPath: posix.join("backend", basename(backendPath)),
-    absPath: backendPath,
-    required: true,
-    platform,
-  });
-
-  // 5. 前端产物：整目录搬进 frontend/，register 入口名须与 manifest 一致。
+  // Place the contents of dist directly under frontend/ inside the package.
   if (!isNonEmptyDir(frontendDist)) {
     fail(
       `前端产物目录为空或不存在：${displayPath(frontendDist)}（请先执行 npm run build:frontend）`,
@@ -212,21 +184,20 @@ function collectEntries({ manifest, backendPath, platform, frontendDist }) {
 }
 
 /** 校验待打包条目齐全且命名自洽。返回可读问题列表。 */
-function verifyEntries(entries, manifest, platform) {
+function verifyEntries(entries, manifest) {
   const problems = [];
+  const used = new Set(["manifest.sha256"]);
   for (const e of entries) {
-    if (e.required && !existsSync(e.absPath)) {
+    // Windows extraction folds letter case; reject ambiguous or unsafe filenames before writing.
+    const key = e.zipPath.toLowerCase();
+    if (used.has(key)) problems.push(`重复包内路径：${e.zipPath}`);
+    used.add(key);
+    if (!e.zipPath.split("/").every(part => /^[A-Za-z0-9._-]+$/.test(part) && part !== "." && part !== "..")) {
+      problems.push(`不安全的包内路径：${e.zipPath}`);
+    }
+    if (e.required && (!existsSync(e.absPath) || !statSync(e.absPath).isFile())) {
       problems.push(`缺少必需文件：${displayPath(e.absPath)}（包内位置 ${e.zipPath}）`);
     }
-  }
-
-  // 后端产物扩展名必须与该平台约定一致，否则内核装载时会找不到入口。
-  const expectedExt = BACKEND_EXT_BY_PLATFORM[platform];
-  const backendEntry = entries.find((e) => e.zipPath.startsWith("backend/"));
-  if (backendEntry && expectedExt && !backendEntry.zipPath.endsWith(expectedExt)) {
-    problems.push(
-      `后端产物扩展名与平台 ${platform} 不符：期望 ${expectedExt}，实际 ${backendEntry.zipPath}`,
-    );
   }
 
   // 前端注册入口必须存在（内核按 manifest.frontend.register 定位它）。
@@ -255,6 +226,8 @@ async function main() {
   let manifest;
   try {
     manifest = readManifest();
+    const validate = new Ajv({ allErrors: true, strict: false }).compile(readSchema());
+    if (!validate(manifest)) fail(`module.json 不符合 v3 清单：${JSON.stringify(validate.errors)}`);
   } catch (e) {
     fail(e.message);
   }
@@ -273,16 +246,7 @@ async function main() {
     );
   }
 
-  const backendArg = args.get("backend");
-  if (!backendArg) {
-    fail(
-      `必须指定 --backend <产物路径>（可用 module.json.backend.artifact_glob 推导，期望文件名 ${expectedArtifactName(manifest, platform)}）`,
-    );
-  }
-  const backendPath = resolve(REPO_ROOT, backendArg);
-  // `--frontend` 覆盖前端产物目录，默认取 module.json 的 frontend.dist。
-  // 存在的意义是可测性：结构门禁用例需要在不依赖真实构建产物的情况下无条件执行。
-  // 与 `--backend` 同为显式覆盖，**不改变**默认链路与发布包结构契约。
+  // --frontend explicitly overrides the distribution directory (e.g. package contract tests).
   const frontendArg = args.get("frontend");
   const frontendDist = frontendArg
     ? resolve(REPO_ROOT, frontendArg)
@@ -290,8 +254,8 @@ async function main() {
   const outDir = resolve(REPO_ROOT, args.get("out", "dist-package"));
 
   const assetName = packageFileName(manifest, platform);
-  const entries = collectEntries({ manifest, backendPath, platform, frontendDist });
-  const problems = verifyEntries(entries, manifest, platform);
+  const entries = collectEntries({ manifest, frontendDist });
+  const problems = verifyEntries(entries, manifest);
 
   info(`模块：${manifest.id}@${manifest.version}  平台：${platform}`);
   info(`产物：${assetName}`);
