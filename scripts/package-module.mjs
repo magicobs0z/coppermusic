@@ -1,10 +1,10 @@
 #!/usr/bin/env node
-// Schema v3: pack the built ES module and its assets into a reproducible, unsigned .cglm ZIP.
+// Pack a v3 or v4 addon into an unsigned, reproducible .cglm ZIP.
 // Usage: npm run package -- --platform windows-x86_64 [--out dist-package] [--plan-only]
 
-import { existsSync, mkdirSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, lstatSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
-import { basename, join, posix, resolve, sep } from "node:path";
+import { basename, dirname, join, posix, resolve, sep } from "node:path";
 import Ajv from "ajv/dist/2020.js";
 
 import {
@@ -26,11 +26,18 @@ import {
   sha256Hex,
 } from "./lib/paths.mjs";
 
-const args = parseArgs(process.argv.slice(2));
+const argv = process.argv.slice(2);
+const args = parseArgs(argv);
 const planOnly = args.has("plan-only");
-if (process.argv.slice(2).some(arg => /^--(?:backend|runtime)(?:=|$)/.test(arg))) {
-  fail("v3 前端模块不接受 --backend 或 --runtime");
-}
+const sample = args.has("native");
+const manifestArg = args.get("manifest");
+const v4SchemaRoot = join(REPO_ROOT, "examples/native");
+if (args.has("manifest") || (sample && manifestArg)) fail("请指定 --manifest <路径> 或 --native，不能同时使用");
+const manifestPath = manifestArg ? resolve(REPO_ROOT, manifestArg) : join(sample ? v4SchemaRoot : REPO_ROOT, MANIFEST_FILE);
+const sourceRoot = manifestArg ? dirname(manifestPath) : REPO_ROOT;
+const backendArgs = argv.flatMap((arg, index) => arg === "--backend" ? [argv[index + 1] ?? ""]
+  : arg.startsWith("--backend=") ? [arg.slice("--backend=".length)] : []);
+const runtimeFlag = argv.some(arg => /^--runtime(?:=|$)/.test(arg));
 
 // ---------------------------------------------------------------- zip 写入
 
@@ -145,19 +152,20 @@ function crc32(buf) {
 // ---------------------------------------------------------------- 打包
 
 /** 递归收集待入包文件：返回 [{ zipPath, absPath }]。 */
-function collectEntries({ manifest, frontendDist }) {
+function collectEntries({ manifest, frontendDist, backends }) {
   const entries = [];
 
   // 1. 清单本体：与仓库根同名文件一致，随包分发。
-  entries.push({ zipPath: MANIFEST_FILE, absPath: join(REPO_ROOT, MANIFEST_FILE), required: true });
+  entries.push({ zipPath: MANIFEST_FILE, absPath: manifestPath, required: true });
 
   // 2. 图标：从 manifest.icon 复制到包根，供列表页快速读取。
-  const iconAbs = join(REPO_ROOT, manifest.icon);
-  entries.push({
-    zipPath: basename(manifest.icon),
-    absPath: iconAbs,
-    required: true,
-  });
+  if (manifest.icon) {
+    entries.push({
+      zipPath: basename(manifest.icon),
+      absPath: resolve(sourceRoot, manifest.icon),
+      required: true,
+    });
+  }
 
   // 3. 许可文件：合规要求（module.json.license 必须随包可见）。
   entries.push({ zipPath: "LICENSE", absPath: join(REPO_ROOT, "LICENSE"), required: true });
@@ -180,6 +188,7 @@ function collectEntries({ manifest, frontendDist }) {
     });
   }
 
+  for (const backend of backends) entries.push({ ...backend, required: true });
   return entries;
 }
 
@@ -195,7 +204,7 @@ function verifyEntries(entries, manifest) {
     if (!e.zipPath.split("/").every(part => /^[A-Za-z0-9._-]+$/.test(part) && part !== "." && part !== "..")) {
       problems.push(`不安全的包内路径：${e.zipPath}`);
     }
-    if (e.required && (!existsSync(e.absPath) || !statSync(e.absPath).isFile())) {
+    if (e.required && (!existsSync(e.absPath) || !lstatSync(e.absPath).isFile())) {
       problems.push(`缺少必需文件：${displayPath(e.absPath)}（包内位置 ${e.zipPath}）`);
     }
   }
@@ -222,12 +231,61 @@ function buildInnerManifest(contents) {
   return `${lines.join("\n")}\n`;
 }
 
+function verifyImage(platform, bytes) {
+  if (platform === "linux-x86_64") {
+    if (bytes.length < 64 || !bytes.subarray(0, 7).equals(Buffer.from([0x7f, 69, 76, 70, 2, 1, 1]))
+        || ![2, 3].includes(bytes.readUInt16LE(16)) || bytes.readUInt16LE(18) !== 62
+        || bytes.readUInt32LE(20) !== 1 || bytes.readBigUInt64LE(24) === 0n) {
+      throw new Error("后端产物必须是 Linux x64 ELF64 可执行文件");
+    }
+    return;
+  }
+  const machine = platform === "windows-aarch64" ? 0xaa64 : 0x8664;
+  const architecture = platform === "windows-aarch64" ? "ARM64" : "x64";
+  const pe = bytes.length >= 64 && bytes.readUInt16LE(0) === 0x5a4d ? bytes.readUInt32LE(60) : 0;
+  if (pe < 64 || pe + 26 > bytes.length || bytes.readUInt32LE(pe) !== 0x00004550
+      || bytes.readUInt16LE(pe + 4) !== machine || bytes.readUInt16LE(pe + 24) !== 0x20b
+      || (bytes.readUInt16LE(pe + 22) & 0x3002) !== 0x0002) {
+    throw new Error(`后端产物必须是 Windows ${architecture} PE 可执行文件（不是 DLL）`);
+  }
+}
+
+function collectBackends(manifest) {
+  if (!manifest.backend) {
+    if (backendArgs.length) fail("无后端清单不接受 --backend");
+    return [];
+  }
+  const entrypoints = manifest.backend.entrypoints;
+  if (Object.keys(entrypoints).length !== manifest.platforms.length
+      || manifest.platforms.some(target => !Object.hasOwn(entrypoints, target))) {
+    fail("backend.entrypoints 必须与 platforms 完全一致");
+  }
+  if (Object.hasOwn(entrypoints, "android-arm64")) fail("Android 暂不支持原生后端打包");
+  const supplied = new Map();
+  for (const arg of backendArgs) {
+    const match = /^([a-z][a-z0-9_-]*)=(.+)$/.exec(arg);
+    const [target, path] = match ? [match[1], match[2]] : [manifest.platforms.length === 1 ? manifest.platforms[0] : "", arg];
+    if (!path || path.startsWith("--") || !Object.hasOwn(entrypoints, target) || supplied.has(target)) {
+      fail("请为每个原生平台指定一次 --backend <平台>=<可执行文件路径>");
+    }
+    supplied.set(target, resolve(REPO_ROOT, path));
+  }
+  return manifest.platforms.map(target => {
+    const absPath = supplied.get(target);
+    if (!absPath) fail(`缺少 ${target} 后端：请指定 --backend ${target}=<可执行文件路径>`);
+    return { target, zipPath: entrypoints[target], absPath };
+  });
+}
+
 async function main() {
   let manifest;
   try {
-    manifest = readManifest();
-    const validate = new Ajv({ allErrors: true, strict: false }).compile(readSchema());
-    if (!validate(manifest)) fail(`module.json 不符合 v3 清单：${JSON.stringify(validate.errors)}`);
+    manifest = manifestArg ? JSON.parse(await readFile(manifestPath, "utf8")) : readManifest(sample ? v4SchemaRoot : REPO_ROOT);
+    const version = sample || manifest.schema_version === "4" ? "4" : "3";
+    if (version === "3" && (backendArgs.length || runtimeFlag)) fail("v3 前端模块不接受 --backend 或 --runtime");
+    if (version === "4" && runtimeFlag) fail("v4 模块不接受 --runtime");
+    const validate = new Ajv({ allErrors: true, strict: false }).compile(readSchema(version === "4" ? v4SchemaRoot : REPO_ROOT));
+    if (manifest.schema_version !== version || !validate(manifest)) fail(`module.json 不符合 v${version} 清单：${JSON.stringify(validate.errors)}`);
   } catch (e) {
     fail(e.message);
   }
@@ -250,12 +308,21 @@ async function main() {
   const frontendArg = args.get("frontend");
   const frontendDist = frontendArg
     ? resolve(REPO_ROOT, frontendArg)
-    : resolve(REPO_ROOT, manifest.frontend.dist);
+    : resolve(sourceRoot, manifest.frontend.dist);
   const outDir = resolve(REPO_ROOT, args.get("out", "dist-package"));
 
   const assetName = packageFileName(manifest, platform);
-  const entries = collectEntries({ manifest, frontendDist });
+  const backends = collectBackends(manifest);
+  const entries = collectEntries({ manifest, frontendDist, backends });
   const problems = verifyEntries(entries, manifest);
+  const binaries = new Map();
+  if (problems.length === 0) for (const backend of backends) {
+    try {
+      const bytes = await readFile(backend.absPath);
+      verifyImage(backend.target, bytes);
+      binaries.set(backend.zipPath, bytes);
+    } catch (error) { problems.push(error.message); }
+  }
 
   info(`模块：${manifest.id}@${manifest.version}  平台：${platform}`);
   info(`产物：${assetName}`);
@@ -278,7 +345,7 @@ async function main() {
   // 读取全部内容到内存：模块包体积可控，且这样能一次性算出逐文件校验值。
   const contents = new Map();
   for (const e of entries) {
-    contents.set(e.zipPath, await readFile(e.absPath));
+    contents.set(e.zipPath, binaries.get(e.zipPath) ?? await readFile(e.absPath));
   }
   // 包内校验清单最后写入，避免自引用。
   contents.set("manifest.sha256", Buffer.from(buildInnerManifest(contents), "utf8"));

@@ -1,0 +1,56 @@
+{
+  "schema_version": "4",
+  "author": {
+    "name": "copper-lamp",
+    "url": "https://github.com/copper-lamp"
+  },
+  "license": "MIT",
+  "version": "0.1.0",
+  "platforms": [
+    "windows-x86_64"
+  ],
+  "launcher": {
+    "min": "0.0.6",
+    "max": null
+  },
+  "api_version": 1,
+  "permissions": [],
+  "icon": "assets/icon.svg",
+  "category": "utility",
+  "keywords": [
+    "demo",
+    "template",
+    "示例"
+  ],
+  "homepage": "https://github.com/copper-lamp/cgl-modles",
+  "id": "copper-lamp.native-sample",
+  "i18n_namespace": "native-sample",
+  "display_name": "原生后端样例",
+  "description": "验证原生后端回显、私有数据、超时与退出。",
+  "i18n": {
+    "en-US": {
+      "display_name": "Native Backend Sample",
+      "description": "Verify native backend echo, private data, timeout and exit."
+    }
+  },
+  "frontend": {
+    "dist": "examples/native/dist",
+    "register": "register.js",
+    "sdk_version": 1
+  },
+  "backend": {
+    "kind": "native",
+    "ipc_version": 1,
+    "entrypoints": {
+      "windows-x86_64": "backend/copper-native-module-sample.exe"
+    },
+    "methods": [
+      "sample.echo",
+      "sample.data.write",
+      "sample.data.read",
+      "sample.delay",
+      "sample.exit"
+    ],
+    "capabilities": []
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "title": "原生后端样例",
+  "unavailable": "原生后端不可用。",
+  "echoText": "回显文本",
+  "echo": "发送回显",
+  "privateNote": "私有笔记",
+  "save": "保存笔记",
+  "read": "读取已保存笔记",
+  "timeout": "触发超时",
+  "delay": "开始可取消延时",
+  "exit": "退出后端",
+  "cancel": "取消调用",
+  "result": "调用结果",
+  "pending": "正在等待后端…",
+  "failed": "原生调用失败：",
+  "empty": "暂无调用。"
+}

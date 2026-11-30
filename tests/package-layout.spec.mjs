@@ -116,6 +116,83 @@ test("release index entry uses the downloaded package hash, not the SDK or archi
   }
 });
 
+test("v4 without a backend packages all four declared frontend targets", () => {
+  const work = mkdtempSync(join(REPO_ROOT, ".test-package-"));
+  const targets = ["windows-x86_64", "windows-aarch64", "linux-x86_64", "android-arm64"];
+  const source = { ...manifest, schema_version: "4", platforms: targets };
+  delete source.icon;
+  const path = join(work, "frontend-only.json");
+  const args = ["--manifest", path, "--frontend", manifest.frontend.dist, "--out", work];
+  try {
+    writeFileSync(path, JSON.stringify(source));
+    for (const target of targets) {
+      const result = run([...args, "--platform", target]);
+      assert.equal(result.status, 0, result.stderr || result.stdout);
+      const files = filesFromZip(readFileSync(join(work, packageFileName(source, target))));
+      assert.deepEqual(JSON.parse(files.get("module.json")), source);
+      assert.ok(files.has("frontend/" + source.frontend.register));
+      assert.ok(![...files.keys()].some(name => /^(backend|runtime)\//.test(name)));
+    }
+    const unexpected = run([...args, "--backend", path]);
+    assert.equal(unexpected.status, 1, unexpected.stdout);
+    assert.match(unexpected.stderr, /无后端清单不接受 --backend/);
+    const native = readManifest(join(REPO_ROOT, "examples/native"));
+    native.platforms.push("linux-x86_64");
+    native.backend.entrypoints["linux-x86_64"] = "backend/linux/sample";
+    writeFileSync(path, JSON.stringify(native));
+    const missing = run([...args, "--backend", "windows-x86_64=" + path]);
+    assert.equal(missing.status, 1, missing.stdout);
+    assert.match(missing.stderr, /缺少 linux-x86_64 后端/);
+    native.platforms.push("android-arm64");
+    native.backend.entrypoints["android-arm64"] = "backend/android/sample";
+    writeFileSync(path, JSON.stringify(native));
+    const unsupported = run(args);
+    assert.equal(unsupported.status, 1, unsupported.stdout);
+    assert.match(unsupported.stderr, /Android|不符合 v4 清单/);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test("native opt-in archives the real executable at its declared path with matching hashes", { skip: !process.env.COPPER_NATIVE_SAMPLE_EXE }, () => {
+  const work = mkdtempSync(join(REPO_ROOT, ".test-package-"));
+  const native = readManifest(join(REPO_ROOT, "examples/native"));
+  const binary = process.env.COPPER_NATIVE_SAMPLE_EXE;
+  const zipPath = native.backend.entrypoints[platform];
+  const asset = packageFileName(native, platform);
+  const out = join(work, asset);
+  try {
+    const wrong = run(["--native", "--backend", join(REPO_ROOT, "module.json"), "--out", work]);
+    assert.equal(wrong.status, 1, wrong.stderr);
+    assert.match(wrong.stderr, /必须是 Windows x64 PE/);
+    assert.equal(existsSync(out), false);
+    const wrongPlatform = run(["--native", "--backend", binary, "--platform", "windows-aarch64", "--out", work]);
+    assert.equal(wrongPlatform.status, 1, wrongPlatform.stderr);
+    assert.match(wrongPlatform.stderr, /不在 module.json 的 platforms/);
+    for (const flags of [["--plan-only"], []]) {
+      const result = run(["--native", "--backend", binary, "--out", work, ...flags]);
+      assert.equal(result.status, 0, result.stderr || result.stdout);
+      assert.equal(existsSync(out), flags.length === 0);
+    }
+    const bytes = readFileSync(out);
+    const files = filesFromZip(bytes);
+    const paths = [...files.keys()];
+    assert.deepEqual(paths, paths.slice().sort());
+    assert.deepEqual(JSON.parse(files.get("module.json")), native);
+    assert.deepEqual(files.get(zipPath), readFileSync(binary));
+    assert.ok(files.has("frontend/" + native.frontend.register));
+    assert.ok(paths.some(name => /^frontend\/.*\.css$/.test(name)));
+    assert.equal(files.get("manifest.sha256").toString(), paths.filter(name => name !== "manifest.sha256")
+      .map(name => digest(files.get(name)) + "  " + name).join("\n") + "\n");
+    assert.equal(readFileSync(out + ".sha256", "utf8"), digest(bytes) + "  " + asset + "\n");
+    const repeated = run(["--native", "--backend", binary, "--out", work]);
+    assert.equal(repeated.status, 0, repeated.stderr || repeated.stdout);
+    assert.deepEqual(readFileSync(out), bytes);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
 test("rejects an undeclared platform, missing frontend and legacy flags", () => {
   for (const [args, error] of [
     [["--platform", "linux-x86_64"], /不在 module.json 的 platforms/],

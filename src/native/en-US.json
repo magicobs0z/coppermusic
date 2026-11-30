@@ -1,0 +1,17 @@
+{
+  "title": "Native Backend Sample",
+  "unavailable": "Native backend unavailable.",
+  "echoText": "Echo text",
+  "echo": "Send echo",
+  "privateNote": "Private note",
+  "save": "Save note",
+  "read": "Read saved note",
+  "timeout": "Trigger timeout",
+  "delay": "Start cancellable delay",
+  "exit": "Exit backend",
+  "cancel": "Cancel call",
+  "result": "Result",
+  "pending": "Waiting for the backend…",
+  "failed": "Native call failed:",
+  "empty": "No call yet."
+}
