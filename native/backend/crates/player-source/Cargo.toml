@@ -1,0 +1,35 @@
+[package]
+name = "player-source"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "平台适配、扫码登录、播放链接解析与跨平台容灾。"
+
+[dependencies]
+player-domain.workspace = true
+anyhow.workspace = true
+lx-core.workspace = true
+lx-wy.workspace = true
+lx-tx.workspace = true
+lx-kg.workspace = true
+lx-kw.workspace = true
+lx-mg.workspace = true
+reqwest.workspace = true
+tokio.workspace = true
+async-trait.workspace = true
+futures.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+md-5.workspace = true
+hex.workspace = true
+aes.workspace = true
+cbc.workspace = true
+ecb.workspace = true
+base64.workspace = true
+rand.workspace = true
+num-bigint.workspace = true
+chrono.workspace = true
+qrcode.workspace = true
+urlencoding.workspace = true

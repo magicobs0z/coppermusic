@@ -1,31 +1,53 @@
-# 铜傀儡同窗口附加模块模板
+# 铜傀儡播放器
 
-本仓库是铜傀儡 Launcher 的独立 Vue 附加模块模板。自带 **示例工具 / Demo Tools**：从启动器读取实际的实例列表，在模块专属存储中新增、编辑和删除配置笔记。支持简体中文、英语和宿主主题。成品不需要 DLL、Helper、Node 或模块后端；Node 24 与 npm 仅用于开发和打包。
+铜傀儡 Launcher 的音乐附加模块：启动器内浏览、搜索与播放多个平台的音乐，游戏内浮层遥控。模块由 **Vue 同窗口前端** 与 **随包分发的 Rust 原生后端** 组成；两者通过宿主 `moduleBackend` 与后端自身的本机 WebSocket/HTTP 服务通信。
 
-## 本地开发与打包
+当前状态：**后端与游戏内模组后端已完成**，Vue 前端与模组 UI 尚未实现（见 [docs/验收-后端.md](docs/验收-后端.md)）。
+
+## 架构
+
+- 原生后端位于 [native/backend](native/backend)，Cargo workspace 分层为 `player-domain` / `player-store` / `player-cache` / `player-source` / `player-audio` / `player-playback` / `player-application` / `player-rpc` / `player-backend`。
+- 游戏内模组后端位于 [native/mods](native/mods)：`copper-mod-core`（共享内存通道/状态/命令）、`copper-mod-render`（DrawList 与 HLSL/GLSL 着色器）、`copper-mod-win`（D3D11 钩子）、`copper-mod-android`（GLES/EGL）。
+- 五平台目录：网易云（wy）、QQ（tx）、酷狗（kg）、酷我（kw）、咪咕（mg）。wy/tx/kg 支持扫码登录与播放；kw/mg 仅目录与歌词。
+- 详细设计见 [docs/设计-铜傀儡播放器.md](docs/设计-铜傀儡播放器.md)、[docs/设计-后端架构.md](docs/设计-后端架构.md) 与 [docs/设计-游戏内模组.md](docs/设计-游戏内模组.md)。
+
+## 构建与测试
+
+前端（下一阶段）：
 
 ```sh
 npm ci
 npm run schema:check
 npm run build
 npm test
-npm run package -- --platform windows-x86_64
-npm run check:release -- --dir dist-package
-npm run submit
 ```
 
-- `npm run dev`：在 `http://127.0.0.1:1520` 独立预览页面与主题，没有真实启动器服务或存储；页面会明确显示能力不可用。不是实际 addon 联调入口。
-- **真实联调**：从宿主根目录运行 `CopperCore/dev.cmd` 前设置 `COPPER_DEV_MODULE` 为本仓库绝对路径；确保宿主与模块都安装了前端依赖。宿主 Vite 从本仓库的 [src/register.ts](src/register.ts) 加载，可热更新其 Vue、CSS 和语言包。详见 [开发指南](docs/开发指南.md)。
-- **正式界面**：`npm run build` 输出 [module.json](module.json) 声明的 `frontend/dist`，打包成 `dist-package/*.cglm` 及同名 `.sha256`。本地安装时选择 `.cglm`，仅在可信来源允许未签名包；不打开 Vite 也能运行。最低启动器版本标记为 0.0.6；**仅有版本号不足以兼容**，较早缺少 schema 3 / SDK v1 的 0.0.6 构建仍不能安装或加载本模块。
+原生后端：
 
-## 原生后端样例（可选）
+```sh
+cd native/backend
+cargo test -p player-domain -p player-store -p player-cache -p player-source \
+  -p player-audio -p player-playback -p player-application -p player-rpc \
+  -p player-backend -p copper-native-module-protocol
+cargo build --release
+```
 
-默认模块、CI 和提交索引流程仍使用 v3。Windows x64 的 v4 联调样例单独构建：参见 [构建步骤](docs/发布流程.md#v4-本地联调包) 和 [SDK 契约](docs/模块契约.md#原生后端-sdk)。它通过宿主私有管道调用包内 Rust 后端，演示回显、模块私有笔记、超时、取消和退出。未增加宿主能力授权；原生代码仍以当前用户权限执行，只导入并启用可信来源。
+vendored `lx-*` crate 自带的 live 测试会访问真实平台接口，网络抖动时可能失败，不属于模块自身验证范围。
+
+Windows x64 发布包需要 `x86_64-pc-windows-msvc` 目标产物：
+
+```sh
+cd native/backend
+cargo build --release --target x86_64-pc-windows-msvc
+cd ../..
+COPPER_BACKEND_EXE=native/backend/target/x86_64-pc-windows-msvc/release/copper-player-backend.exe \
+  npm run package:native -- --out dist-package
+```
+
+后端如何注册方法、事件、错误码与懒启动契约，见 [验收文档](docs/验收-后端.md)。
 
 ## 清单与权限
 
-[module.json](module.json) 的 `schema_version: "3"` 选择同窗口装载格式，`api_version: 1` 是索引兼容门槛，`frontend.sdk_version: 1` 选择前端 SDK。不得声明 `backend` 或 `runtime`。唯一导出入口为具名 `activate(host)`；源码类型见 [hostSdkV1.ts](src/sdk/hostSdkV1.ts)。
+[module.json](module.json) 使用 `schema_version: "4"`，声明一个 Windows x64 原生后端入口与 60 个后端方法；`permissions` 为 `[]`。扫码 cookie 由后端用 Windows DPAPI 加密存放在模块数据目录，不使用宿主凭据库。`backend.capabilities` 暂为 `[]`：游戏内注入需要宿主先扩展 `game:inject` 授权，未扩展前后端返回 `HOST_UNSUPPORTED`。
 
-示例声明 `permissions: []`，使用 [SDK](docs/模块契约.md) 只读实例服务与模块隔离存储。笔记不会外传；不直接访问文件、启动进程、发网络请求或调用 Tauri。模块与宿主在同一窗口运行；SDK 的能力约束不等于浏览器安全沙箱，只安装信任的作者代码。当前 manifest 只声明已支持的 `windows-x86_64`，不要因产物无原生代码就擅自承诺更多平台。
-
-模板代码为 [MIT](LICENSE)；图标等第三方声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)；未签名与公开发布边界见 [DISTRIBUTION_NOTICE.md](DISTRIBUTION_NOTICE.md) 和 [发布流程](docs/发布流程.md)。
+本模块以 [GPL-3.0-or-later](LICENSE) 分发；洛雪音乐 AM（Apache-2.0）、DangoMusic（GPL-3.0）等第三方声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)；未签名与公开发布边界见 [DISTRIBUTION_NOTICE.md](DISTRIBUTION_NOTICE.md)。

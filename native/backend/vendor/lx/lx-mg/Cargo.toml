@@ -1,0 +1,13 @@
+[package]
+name = "lx-mg"
+version = "0.1.5"
+edition = "2021"
+license = "Apache-2.0"
+description = "咪咕 Migu adapter, ported from LX Music musicSdk/mg"
+
+[dependencies]
+lx-core = { path = "../lx-core", version = "0.1.5" }
+# Add what this platform needs from [workspace.dependencies], e.g. `md-5.workspace = true`.
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "fs", "io-util"] }

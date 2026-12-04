@@ -5,6 +5,18 @@ dist/
 # 前端产物目录（与 module.json 的 frontend.dist 一致）
 frontend/dist/
 dist-package/
+coverage/
+*.tsbuildinfo
+
+# 参考仓库：三个上游项目的完整副本（各自含 .git），仅作对照与生成 vendor，
+# 不参与构建，也不随模块发布。需要时按文档重新克隆或同步。
+libs/
+
+# Rust 构建中间文件与原生调试符号
+*.rs.bk
+*.pdb
+*.ilk
+*.dSYM/
 
 # 保留本机生成的历史后端锁文件，不纳入此模板。
 /src-tauri/Cargo.lock

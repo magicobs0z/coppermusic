@@ -1,0 +1,21 @@
+[package]
+name = "player-playback"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "串行播放状态机、队列、时钟与容灾编排。"
+
+[dependencies]
+player-domain.workspace = true
+player-source.workspace = true
+player-audio.workspace = true
+player-cache.workspace = true
+tokio.workspace = true
+async-trait.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+rand.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true

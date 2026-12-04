@@ -1,0 +1,21 @@
+[package]
+name = "lx-wy"
+version = "0.1.5"
+edition = "2021"
+license = "Apache-2.0"
+description = "网易云 NetEase (wy) adapter, ported from LX Music musicSdk/wy"
+
+[dependencies]
+lx-core = { path = "../lx-core", version = "0.1.5" }
+aes = "0.8"
+cbc = { version = "0.1", features = ["std"] }
+ecb = { version = "0.1", features = ["std"] }
+num-bigint = "0.4"
+hex = "0.4"
+base64 = "0.22"
+rand = "0.8"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+futures = "0.3"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "fs", "io-util"] }

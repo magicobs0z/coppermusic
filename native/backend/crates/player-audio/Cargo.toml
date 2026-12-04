@@ -1,0 +1,16 @@
+[package]
+name = "player-audio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "解码与音频输出；Windows 用 rodio/WASAPI，其他平台明确报设备不可用。"
+
+[dependencies]
+player-domain.workspace = true
+async-trait.workspace = true
+tokio.workspace = true
+reqwest.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+rodio = { version = "0.19", features = ["symphonia-aac", "symphonia-isomp4"] }

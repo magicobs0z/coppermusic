@@ -1,0 +1,15 @@
+[package]
+name = "lx-kg"
+version = "0.1.5"
+edition = "2021"
+license = "Apache-2.0"
+description = "酷狗 Kugou adapter, ported from LX Music musicSdk/kg"
+
+[dependencies]
+lx-core = { path = "../lx-core", version = "0.1.5" }
+base64 = "0.22"
+flate2 = "1"
+futures = "0.3"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "fs", "io-util"] }

@@ -1,0 +1,9 @@
+[package]
+name = "player-cache"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "音频与封面文件缓存、按字节上限做 LRU 淘汰。"
+
+[dependencies]
+player-domain.workspace = true

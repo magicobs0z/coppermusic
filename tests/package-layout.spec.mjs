@@ -12,6 +12,12 @@ const pack = join(REPO_ROOT, "scripts/package-module.mjs");
 const platform = manifest.platforms[0];
 const digest = value => createHash("sha256").update(value).digest("hex");
 const run = args => spawnSync(process.execPath, [pack, "--platform", platform, ...args], { encoding: "utf8" });
+const backendExe = process.env.COPPER_BACKEND_EXE;
+const runNative = args => spawnSync(
+  process.execPath,
+  [pack, "--native", "--platform", platform, "--backend", `${platform}=${backendExe}`, ...args],
+  { encoding: "utf8" },
+);
 
 function filesFromZip(zip) {
   const eocd = zip.length - 22;
@@ -43,13 +49,13 @@ function filesFromZip(zip) {
   return files;
 }
 
-test("real production ZIP is deterministic and each inner and outer SHA-256 matches", () => {
+test("real production ZIP is deterministic and each inner and outer SHA-256 matches", { skip: !backendExe }, () => {
   const work = mkdtempSync(join(REPO_ROOT, ".test-package-"));
   try {
     const asset = packageFileName(manifest, platform);
     const path = join(work, asset);
     for (const flags of [["--plan-only"], []]) {
-      const result = run(["--out", work, ...flags]);
+      const result = runNative(["--out", work, ...flags]);
       assert.equal(result.status, 0, result.stderr || result.stdout);
       assert.equal(existsSync(path), flags.length === 0);
     }
@@ -57,17 +63,16 @@ test("real production ZIP is deterministic and each inner and outer SHA-256 matc
     const files = filesFromZip(zip);
     const paths = [...files.keys()];
     assert.deepEqual(paths, paths.slice().sort());
-    for (const required of ["module.json", "manifest.sha256", "icon.svg", "LICENSE", "THIRD_PARTY_NOTICES.md", "DISTRIBUTION_NOTICE.md", "frontend/" + manifest.frontend.register]) {
+    for (const required of ["module.json", "manifest.sha256", "icon.svg", "LICENSE", "THIRD_PARTY_NOTICES.md", "DISTRIBUTION_NOTICE.md", "frontend/" + manifest.frontend.register, manifest.backend.entrypoints[platform]]) {
       assert.ok(files.has(required), required);
     }
     assert.ok(paths.some(name => /^frontend\/.*\.css$/.test(name)));
-    assert.ok(!paths.some(name => /^(?:backend|runtime|vendor)\//.test(name)));
     assert.deepEqual(JSON.parse(files.get("module.json")), manifest);
     const expected = paths.filter(name => name !== "manifest.sha256")
       .map(name => digest(files.get(name)) + "  " + name).join("\n") + "\n";
     assert.equal(files.get("manifest.sha256").toString("utf8"), expected);
     assert.equal(readFileSync(path + ".sha256", "utf8"), digest(zip) + "  " + asset + "\n");
-    const repeat = run(["--out", work]);
+    const repeat = runNative(["--out", work]);
     assert.equal(repeat.status, 0, repeat.stderr || repeat.stdout);
     assert.deepEqual(readFileSync(path), zip);
   } finally {
@@ -75,11 +80,13 @@ test("real production ZIP is deterministic and each inner and outer SHA-256 matc
   }
 });
 
-test("release index entry uses the downloaded package hash, not the SDK or archive schema version", () => {
+test("release index entry uses the downloaded package hash, not the SDK or archive schema version", { skip: !backendExe }, () => {
   const work = mkdtempSync(join(REPO_ROOT, ".test-package-"));
   try {
     const assets = manifest.platforms.map(declared => {
-      const packed = run(["--platform", declared, "--out", work]);
+      const packed = declared === platform
+        ? runNative(["--platform", declared, "--out", work])
+        : run(["--platform", declared, "--out", work]);
       assert.equal(packed.status, 0, packed.stderr || packed.stdout);
       const name = packageFileName(manifest, declared);
       const contents = readFileSync(join(work, name));
@@ -121,6 +128,7 @@ test("v4 without a backend packages all four declared frontend targets", () => {
   const targets = ["windows-x86_64", "windows-aarch64", "linux-x86_64", "android-arm64"];
   const source = { ...manifest, schema_version: "4", platforms: targets };
   delete source.icon;
+  delete source.backend;
   const path = join(work, "frontend-only.json");
   const args = ["--manifest", path, "--frontend", manifest.frontend.dist, "--out", work];
   try {
@@ -196,9 +204,9 @@ test("native opt-in archives the real executable at its declared path with match
 test("rejects an undeclared platform, missing frontend and legacy flags", () => {
   for (const [args, error] of [
     [["--platform", "linux-x86_64"], /不在 module.json 的 platforms/],
-    [["--frontend", "nonexistent-dist"], /前端产物目录为空或不存在/],
-    [["--backend", "probe.dll"], /不接受 --backend 或 --runtime/],
-    [["--runtime=node"], /不接受 --backend 或 --runtime/],
+    [["--frontend", "nonexistent-dist", "--backend", "windows-x86_64=" + pack], /前端产物目录为空或不存在/],
+    [["--backend", "probe.dll"], /缺少必需文件：probe\.dll/],
+    [["--runtime=node"], /v4 模块不接受 --runtime/],
   ]) {
     const runResult = run([...args, "--plan-only"]);
     assert.equal(runResult.status, 1, runResult.stderr || runResult.stdout);

@@ -1,0 +1,19 @@
+[package]
+name = "player-application"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "用例编排、事件总线与前端接口。"
+
+[dependencies]
+player-domain.workspace = true
+player-store.workspace = true
+player-cache.workspace = true
+player-source.workspace = true
+player-playback.workspace = true
+player-audio.workspace = true
+tokio.workspace = true
+async-trait.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+base64.workspace = true

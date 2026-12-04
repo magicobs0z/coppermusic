@@ -1,0 +1,19 @@
+[package]
+name = "copper-mod-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "游戏内模组核心：通道客户端、状态镜像、命令与 WebSocket 回退。"
+
+[dependencies]
+player-ipc.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tungstenite.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.58", features = [
+  "Win32_Foundation",
+  "Win32_System_Memory",
+  "Win32_System_Threading",
+] }

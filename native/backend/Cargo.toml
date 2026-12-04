@@ -1,0 +1,68 @@
+[workspace]
+resolver = "2"
+members = [
+  "crates/*",
+  "vendor/copper-native-module-protocol",
+  "vendor/lx/lx-core",
+  "vendor/lx/lx-wy",
+  "vendor/lx/lx-tx",
+  "vendor/lx/lx-kg",
+  "vendor/lx/lx-kw",
+  "vendor/lx/lx-mg",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+rust-version = "1.85"
+
+[workspace.dependencies]
+player-domain = { path = "crates/player-domain" }
+player-store = { path = "crates/player-store" }
+player-cache = { path = "crates/player-cache" }
+player-source = { path = "crates/player-source" }
+player-audio = { path = "crates/player-audio" }
+player-playback = { path = "crates/player-playback" }
+player-application = { path = "crates/player-application" }
+player-rpc = { path = "crates/player-rpc" }
+player-ipc = { path = "crates/player-ipc" }
+player-channel = { path = "crates/player-channel" }
+copper-native-module-protocol = { path = "vendor/copper-native-module-protocol" }
+lx-core = { path = "vendor/lx/lx-core" }
+lx-wy = { path = "vendor/lx/lx-wy" }
+lx-tx = { path = "vendor/lx/lx-tx" }
+lx-kg = { path = "vendor/lx/lx-kg" }
+lx-kw = { path = "vendor/lx/lx-kw" }
+lx-mg = { path = "vendor/lx/lx-mg" }
+
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "fs", "io-util", "net", "signal"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+async-trait = "0.1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "gzip", "deflate", "brotli", "json", "cookies", "multipart", "stream", "blocking"] }
+futures = "0.3"
+futures-util = "0.3"
+rusqlite = { version = "0.32", features = ["bundled"] }
+axum = { version = "0.8", features = ["ws"] }
+uuid = { version = "1", features = ["v4"] }
+sha2 = "0.10"
+sha1 = "0.10"
+hex = "0.4"
+aes = "0.8"
+cbc = { version = "0.1", features = ["std"] }
+ecb = { version = "0.1", features = ["std"] }
+base64 = "0.22"
+rand = "0.8"
+num-bigint = "0.4"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+md-5 = "0.10"
+urlencoding = "2"
+
+[profile.release]
+strip = true
+lto = "thin"
+codegen-units = 4

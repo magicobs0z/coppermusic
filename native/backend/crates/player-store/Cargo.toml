@@ -1,0 +1,18 @@
+[package]
+name = "player-store"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "SQLite 持久化与 DPAPI 凭据保险箱。"
+
+[dependencies]
+player-domain.workspace = true
+rusqlite.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
+
+[dev-dependencies]
+tempfile = "3"

@@ -1,0 +1,19 @@
+[package]
+name = "copper-mod-android"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Android 游戏内模组：JNI 壳、EGL/GLES 后端（GLSL ES 300）。"
+
+[lib]
+name = "CopperPlayerMod"
+crate-type = ["cdylib"]
+
+[dependencies]
+player-ipc.workspace = true
+copper-mod-core.workspace = true
+copper-mod-render.workspace = true
+glow = "0.14"
+
+[target.'cfg(target_os = "android")'.dependencies]
+libc = "0.2"

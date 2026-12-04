@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://copper-lamp.github.io/cgl-models/module.schema.json",
   "title": "铜傀儡模块清单",
-  "description": "适用于同窗口前端模块（v3）的清单；编辑器与 CI 共用此定义。",
+  "description": "适用于同窗口前端模块（v3）与原生后端模块（v4）的清单；编辑器与 CI 共用此定义。",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -25,8 +25,11 @@
   "properties": {
     "schema_version": {
       "type": "string",
-      "const": "3",
-      "description": "同窗口前端模块清单格式，不得声明 backend 或 runtime。"
+      "enum": [
+        "3",
+        "4"
+      ],
+      "description": "v3 为同窗口前端模块，不得声明 backend；v4 为原生后端模块，必须声明 backend。"
     },
     "id": {
       "type": "string",
@@ -168,6 +171,65 @@
       },
       "description": "dist 为仓库内构建目录；register 为 dist 下的 ESM 入口，在包内对应 frontend/<register>；sdk_version 选择宿主 SDK。"
     },
+    "backend": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "ipc_version",
+        "entrypoints",
+        "methods",
+        "capabilities"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "native",
+          "description": "后端类型。当前只支持随包分发的原生可执行文件。"
+        },
+        "ipc_version": {
+          "type": "integer",
+          "const": 1,
+          "description": "stdio 帧协议版本，与 copper-native-module-protocol 的 IPC_VERSION 一致。"
+        },
+        "entrypoints": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": {
+            "enum": [
+              "windows-x86_64",
+              "windows-aarch64",
+              "linux-x86_64"
+            ]
+          },
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^backend/(?:(?!\\.{1,2}(?:/|$))[A-Za-z0-9._-]+/)*[A-Za-z0-9._-]+$"
+          },
+          "description": "平台到包内后端可执行文件的相对路径。必须与 platforms 完全一致。"
+        },
+        "methods": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-zA-Z0-9]*(\\.[a-zA-Z][a-zA-Z0-9]*)+$"
+          },
+          "description": "后端允许被调用的方法全集；必须与 player-rpc 的方法表一致。"
+        },
+        "capabilities": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9]+(:[a-z0-9-]+)+$"
+          },
+          "description": "后端需要宿主额外授权的能力，如 game:inject。未获授权时必须返回 HOST_UNSUPPORTED。"
+        }
+      },
+      "description": "原生后端声明；仅 schema_version 为 4 时出现。"
+    },
     "permissions": {
       "type": "array",
       "uniqueItems": true,
@@ -273,5 +335,157 @@
       "description": "变更记录路径，默认 CHANGELOG.md。提审 bot 读取该文件内容并按 locale 归集为条目 changelog。",
       "pattern": "^(?:(?!\\.{1,2}(?:/|$))[A-Za-z0-9._-]+/)*(?!\\.{1,2}$)[A-Za-z0-9._-]+$"
     }
-  }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "schema_version": {
+            "const": "4"
+          }
+        },
+        "required": [
+          "schema_version"
+        ]
+      },
+      "then": {
+        "required": [
+          "backend"
+        ]
+      },
+      "else": {
+        "not": {
+          "required": [
+            "backend"
+          ]
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "platforms": {
+            "contains": {
+              "const": "windows-x86_64"
+            }
+          }
+        },
+        "required": [
+          "platforms"
+        ]
+      },
+      "then": {
+        "properties": {
+          "backend": {
+            "properties": {
+              "entrypoints": {
+                "required": [
+                  "windows-x86_64"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "backend": {
+            "properties": {
+              "entrypoints": {
+                "not": {
+                  "required": [
+                    "windows-x86_64"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "platforms": {
+            "contains": {
+              "const": "windows-aarch64"
+            }
+          }
+        },
+        "required": [
+          "platforms"
+        ]
+      },
+      "then": {
+        "properties": {
+          "backend": {
+            "properties": {
+              "entrypoints": {
+                "required": [
+                  "windows-aarch64"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "backend": {
+            "properties": {
+              "entrypoints": {
+                "not": {
+                  "required": [
+                    "windows-aarch64"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "platforms": {
+            "contains": {
+              "const": "linux-x86_64"
+            }
+          }
+        },
+        "required": [
+          "platforms"
+        ]
+      },
+      "then": {
+        "properties": {
+          "backend": {
+            "properties": {
+              "entrypoints": {
+                "required": [
+                  "linux-x86_64"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "backend": {
+            "properties": {
+              "entrypoints": {
+                "not": {
+                  "required": [
+                    "linux-x86_64"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
 }

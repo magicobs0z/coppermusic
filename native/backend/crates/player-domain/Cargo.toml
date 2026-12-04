@@ -1,0 +1,10 @@
+[package]
+name = "player-domain"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "纯数据类型、错误码与分页规则；不做 IO。"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true

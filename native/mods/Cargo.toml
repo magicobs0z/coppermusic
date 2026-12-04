@@ -1,0 +1,29 @@
+[workspace]
+resolver = "2"
+members = [
+  "copper-mod-core",
+  "copper-mod-render",
+  "copper-mod-win",
+  "copper-mod-android",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+rust-version = "1.85"
+
+[workspace.dependencies]
+player-ipc = { path = "../backend/crates/player-ipc" }
+copper-mod-core = { path = "copper-mod-core" }
+copper-mod-render = { path = "copper-mod-render" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tungstenite = "0.21"
+windows = { version = "0.58", features = [] }
+
+[profile.release]
+# 必须保留 unwind：钩子内 `catch_unwind` 是崩溃隔离的关键。
+strip = true
+lto = "thin"
+codegen-units = 4

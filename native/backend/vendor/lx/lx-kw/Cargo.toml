@@ -1,0 +1,17 @@
+[package]
+name = "lx-kw"
+version = "0.1.5"
+edition = "2021"
+license = "Apache-2.0"
+description = "酷我 Kuwo adapter, ported from LX Music musicSdk/kw"
+
+[dependencies]
+lx-core = { path = "../lx-core", version = "0.1.5" }
+aes = "0.8"
+ecb = { version = "0.1", features = ["std"] }
+base64 = "0.22"
+flate2 = "1"
+once_cell = "1"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "fs", "io-util"] }

@@ -1,0 +1,24 @@
+[package]
+name = "player-rpc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "JSON-RPC 方法表、分发、本机 WebSocket/HTTP 与发现文件。"
+
+[dependencies]
+player-domain.workspace = true
+player-application.workspace = true
+player-playback.workspace = true
+player-ipc.workspace = true
+player-channel.workspace = true
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+axum.workspace = true
+futures-util.workspace = true
+reqwest.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

@@ -1,0 +1,25 @@
+[package]
+name = "player-backend"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "v4 原生模块进程入口：stdio 帧、生命周期、组装根。"
+
+[[bin]]
+name = "copper-player-backend"
+path = "src/main.rs"
+
+[dependencies]
+player-domain.workspace = true
+player-application.workspace = true
+player-rpc.workspace = true
+copper-native-module-protocol.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+async-trait.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+hex.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

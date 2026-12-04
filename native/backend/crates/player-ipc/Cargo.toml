@@ -1,0 +1,8 @@
+[package]
+name = "player-ipc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "游戏内模组快速通道：固定布局、seqlock、SPSC 命令环与内存实现。"
+
+[dependencies]

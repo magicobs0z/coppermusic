@@ -1,20 +1,20 @@
 {
-  "schema_version": "3",
-  "id": "copper-lamp.demo-tools",
-  "i18n_namespace": "demo-tools",
-  "display_name": "示例工具",
-  "description": "查看启动器中的实例，并保存模块自己的配置笔记。",
+  "schema_version": "4",
+  "id": "copper-lamp.player",
+  "i18n_namespace": "player",
+  "display_name": "铜傀儡播放器",
+  "description": "多平台音乐客户端：启动器内浏览与播放，游戏内浮层遥控。",
   "i18n": {
     "en-US": {
-      "display_name": "Demo Tools",
-      "description": "Review launcher instances and keep setup notes in addon-owned storage."
+      "display_name": "Copper Player",
+      "description": "Multi-platform music client for the launcher and an in-game overlay."
     }
   },
   "author": {
     "name": "copper-lamp",
     "url": "https://github.com/copper-lamp"
   },
-  "license": "MIT",
+  "license": "GPL-3.0-or-later",
   "version": "0.1.0",
   "platforms": [
     "windows-x86_64"
@@ -29,13 +29,84 @@
     "register": "register.js",
     "sdk_version": 1
   },
+  "backend": {
+    "kind": "native",
+    "ipc_version": 1,
+    "entrypoints": {
+      "windows-x86_64": "backend/copper-player-backend.exe"
+    },
+    "methods": [
+      "system.hello",
+      "system.endpoint",
+      "system.diagnostics",
+      "system.modStatus",
+      "system.modRegister",
+      "auth.status",
+      "auth.qr.begin",
+      "auth.qr.poll",
+      "auth.qr.cancel",
+      "auth.logout",
+      "catalog.search",
+      "catalog.suggest",
+      "catalog.hotKeywords",
+      "catalog.home",
+      "catalog.leaderboards",
+      "catalog.leaderboard",
+      "catalog.playlistSquare",
+      "catalog.playlist",
+      "catalog.artist",
+      "catalog.lyric",
+      "catalog.cover",
+      "playback.play",
+      "playback.playNow",
+      "playback.pause",
+      "playback.resume",
+      "playback.toggle",
+      "playback.next",
+      "playback.previous",
+      "playback.seek",
+      "playback.setVolume",
+      "playback.setMode",
+      "playback.setQuality",
+      "playback.state",
+      "playback.enqueue",
+      "playback.remove",
+      "playback.move",
+      "playback.jump",
+      "playback.clearQueue",
+      "playback.outputDevices",
+      "playback.setOutputDevice",
+      "library.playlists",
+      "library.playlist.create",
+      "library.playlist.rename",
+      "library.playlist.delete",
+      "library.playlist.tracks",
+      "library.playlist.add",
+      "library.playlist.remove",
+      "library.playlist.reorder",
+      "library.favorites.list",
+      "library.favorites.has",
+      "library.favorites.set",
+      "library.history.list",
+      "library.history.clear",
+      "library.providerPlaylists",
+      "library.providerPlaylist.add",
+      "library.providerLike",
+      "settings.get",
+      "settings.set",
+      "cache.info",
+      "cache.clear"
+    ],
+    "capabilities": []
+  },
   "permissions": [],
   "icon": "assets/icon.svg",
   "category": "utility",
   "keywords": [
-    "demo",
-    "template",
-    "示例"
+    "music",
+    "player",
+    "音乐",
+    "播放器"
   ],
   "homepage": "https://github.com/copper-lamp/cgl-modles",
   "changelog": "CHANGELOG.md"
