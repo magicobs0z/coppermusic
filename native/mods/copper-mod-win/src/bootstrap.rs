@@ -31,6 +31,7 @@ fn start() {
         diag::log("检测到 disable-hook 标记：只连接后端，不安装钩子/热键");
         return;
     }
+    hooks::install_veh();
     hooks::install_swapchain_hook();
     hooks::install_hotkey();
 }

@@ -6,13 +6,39 @@
 
 use crate::{d3d11, d3d12, diag, CORE, VISIBLE};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use windows::core::Interface;
+use windows::Win32::Graphics::Direct3D12::ID3D12CommandQueue;
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory1, IDXGIFactory1, DXGI_PRESENT_PARAMETERS, DXGI_SWAP_CHAIN_DESC,
     DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FULLSCREEN_DESC,
 };
 use windows::Win32::System::Memory::{VirtualProtect, PAGE_PROTECTION_FLAGS, PAGE_READWRITE};
+
+/// 手写 VEH 绑定：避免为一个小接口引入整块 Debug 特性。
+#[repr(C)]
+struct ExceptionRecord {
+    exception_code: i32,
+    exception_flags: u32,
+    exception_record: *mut ExceptionRecord,
+    exception_address: *mut std::ffi::c_void,
+    number_parameters: u32,
+    exception_information: [usize; 15],
+}
+
+#[repr(C)]
+struct ExceptionPointers {
+    exception_record: *mut ExceptionRecord,
+    context_record: *mut std::ffi::c_void,
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn AddVectoredExceptionHandler(
+        first: u32,
+        handler: Option<unsafe extern "system" fn(*mut ExceptionPointers) -> i32>,
+    ) -> *mut std::ffi::c_void;
+}
 use windows::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, HOT_KEY_MODIFIERS};
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, GetMessageW, TranslateMessage, MSG, WM_HOTKEY,
@@ -65,11 +91,61 @@ static ORIGINAL_CREATE_SWAPCHAIN: AtomicUsize = AtomicUsize::new(0);
 static ORIGINAL_CREATE_SWAPCHAIN_FOR_HWND: AtomicUsize = AtomicUsize::new(0);
 static ORIGINAL_CREATE_SWAPCHAIN_FOR_CORE_WINDOW: AtomicUsize = AtomicUsize::new(0);
 static ORIGINAL_CREATE_SWAPCHAIN_FOR_COMPOSITION: AtomicUsize = AtomicUsize::new(0);
-static D3D12_WARNED: AtomicUsize = AtomicUsize::new(0);
 static PRESENT_FRAMES: AtomicUsize = AtomicUsize::new(0);
 static PRESENT1_FRAMES: AtomicUsize = AtomicUsize::new(0);
 /// 交换链 vtable 是进程级共享的，同一条 vtable 只补一次。
 static PATCHED_SWAPCHAIN_VTABLES: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+/// 交换链指针 → 创建它时使用的 D3D12 命令队列。
+/// D3D11on12 必须拿到与交换链配套的队列才能把绘制排进 Present。
+static SWAPCHAIN_QUEUES: Mutex<Vec<(usize, ID3D12CommandQueue)>> = Mutex::new(Vec::new());
+
+/// 记录交换链对应的命令队列（第一个参数在 D3D12 下就是队列）。
+unsafe fn remember_queue(swapchain: *mut std::ffi::c_void, first: *mut std::ffi::c_void) {
+    if swapchain.is_null() || first.is_null() {
+        return;
+    }
+    let vtable = *(first as *const *const usize) as usize;
+    if vtable == 0 {
+        return;
+    }
+    let query: unsafe extern "system" fn(
+        *mut std::ffi::c_void,
+        *const windows::core::GUID,
+        *mut *mut std::ffi::c_void,
+    ) -> i32 = std::mem::transmute(*(vtable as *const usize));
+    let mut queue: *mut std::ffi::c_void = std::ptr::null_mut();
+    let hr = query(
+        first,
+        &<ID3D12CommandQueue as Interface>::IID,
+        &mut queue,
+    );
+    if hr < 0 || queue.is_null() {
+        return;
+    }
+    // QueryInterface 已经给出一个引用，直接交给登记表持有。
+    let owned = ID3D12CommandQueue::from_raw(queue);
+    let mut queues = SWAPCHAIN_QUEUES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if queues.iter().any(|(raw, _)| *raw == swapchain as usize) {
+        return;
+    }
+    diag::log(&format!(
+        "交换链 {swapchain:p} 关联 D3D12 命令队列 {queue:p}"
+    ));
+    queues.push((swapchain as usize, owned));
+}
+
+/// 取交换链对应的命令队列（克隆一份引用给调用方）。
+pub(crate) fn queue_for(swapchain_raw: usize) -> Option<ID3D12CommandQueue> {
+    let queues = SWAPCHAIN_QUEUES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    queues
+        .iter()
+        .find(|(raw, _)| *raw == swapchain_raw)
+        .map(|(_, queue)| queue.clone())
+}
 
 pub fn install_swapchain_hook() {
     let result = std::panic::catch_unwind(|| unsafe { install_inner() });
@@ -140,6 +216,98 @@ unsafe fn patch_slot(
     Ok(())
 }
 
+/// 记录异常地址与模块，用于定位覆盖层崩溃点。只记录前若干条，避免刷爆日志。
+static VEH_LOGGED: AtomicUsize = AtomicUsize::new(0);
+/// 标记当前是否处于覆盖层渲染路径中。
+pub static IN_RENDER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static STACK_WARNED: AtomicUsize = AtomicUsize::new(0);
+
+/// 当前线程栈下限、上限与大致剩余空间（字节）。
+fn thread_stack() -> (usize, usize, usize) {
+    let mut low = 0usize;
+    let mut high = 0usize;
+    unsafe { windows::Win32::System::Threading::GetCurrentThreadStackLimits(&mut low, &mut high) };
+    let probe = 0u8;
+    let here = &probe as *const u8 as usize;
+    (low, high, here.saturating_sub(low))
+}
+
+unsafe extern "system" fn veh_handler(info: *mut ExceptionPointers) -> i32 {
+    let count = VEH_LOGGED.fetch_add(1, Ordering::Relaxed);
+    if count < 20 && !info.is_null() {
+        let record = (*info).exception_record;
+        if !record.is_null() {
+            let code = (*record).exception_code;
+            let address = (*record).exception_address as usize;
+            let params = (*record).number_parameters as usize;
+            let access = if params >= 1 {
+                (*record).exception_information[0]
+            } else {
+                0
+            };
+            let target = if params >= 2 {
+                (*record).exception_information[1]
+            } else {
+                0
+            };
+            diag::log(&format!(
+                "异常捕获: code={code:#x} rip={address:#x} module={} {} target={target:#x} tid={} in_render={}",
+                describe_addr(address),
+                if access == 0 { "read" } else { "write" },
+                windows::Win32::System::Threading::GetCurrentThreadId(),
+                IN_RENDER.load(Ordering::Relaxed)
+            ));
+        }
+    }
+    0 // EXCEPTION_CONTINUE_SEARCH
+}
+
+pub fn install_veh() {
+    unsafe {
+        let handle = AddVectoredExceptionHandler(1, Some(veh_handler));
+        diag::log(if handle.is_null() {
+            "VEH 安装失败"
+        } else {
+            "VEH 已安装"
+        });
+    }
+}
+
+/// 把函数地址解析成“模块名+偏移”，用于确认 vtable 槽位是否真的属于 dxgi.dll。
+pub(crate) fn describe_addr(addr: usize) -> String {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::HMODULE;
+    use windows::Win32::System::LibraryLoader::{
+        GetModuleFileNameW, GetModuleHandleExW,
+    };
+    const UNCHANGED_REFCOUNT: u32 = 0x0000_0002;
+    const FROM_ADDRESS: u32 = 0x0000_0004;
+    if addr == 0 {
+        return "null".into();
+    }
+    let mut module = HMODULE::default();
+    let ok = unsafe {
+        GetModuleHandleExW(
+            UNCHANGED_REFCOUNT | FROM_ADDRESS,
+            PCWSTR(addr as *const u16),
+            &mut module,
+        )
+    }
+    .is_ok();
+    if !ok {
+        return format!("{addr:#x}(unknown)");
+    }
+    let mut buffer = vec![0u16; 512];
+    let len = unsafe { GetModuleFileNameW(module, &mut buffer) } as usize;
+    let path = String::from_utf16_lossy(&buffer[..len]);
+    let name = path.rsplit('\\').next().unwrap_or(&path).to_string();
+    format!("{name}+{:#x}", addr - module.0 as usize)
+}
+
+fn is_dxgi(addr: usize) -> bool {
+    describe_addr(addr).to_ascii_lowercase().contains("dxgi.dll")
+}
+
 /// 捕获游戏创建的交换链，补 Present / Present1 / ResizeBuffers。
 unsafe fn attach_swapchain(method: &str, raw: *mut std::ffi::c_void) {
     if raw.is_null() {
@@ -147,6 +315,20 @@ unsafe fn attach_swapchain(method: &str, raw: *mut std::ffi::c_void) {
     }
     let vtable = *(raw as *const *const usize) as usize;
     if vtable == 0 {
+        return;
+    }
+    let slot = |index: usize| *((vtable + index * std::mem::size_of::<usize>()) as *const usize);
+    diag::log(&format!(
+        "交换链 {method}: this={raw:p} vtable={vtable:#x} GetDevice={} Present={} ResizeBuffers={} Present1={}",
+        describe_addr(slot(7)),
+        describe_addr(slot(8)),
+        describe_addr(slot(13)),
+        describe_addr(slot(22)),
+    ));
+    // 只补真正的 DXGI 交换链：若 Present 不在 dxgi.dll，说明是别的代理对象，
+    // 盲目改 vtable 会让游戏在调用该槽位时跳进错误的函数。
+    if !is_dxgi(slot(8)) {
+        diag::log("Present 槽位不属于 dxgi.dll，跳过挂钩（疑似代理交换链）");
         return;
     }
     {
@@ -201,6 +383,8 @@ unsafe extern "system" fn create_swapchain_for_hwnd_detour(
         std::mem::transmute(ORIGINAL_CREATE_SWAPCHAIN_FOR_HWND.load(Ordering::Acquire));
     let result = original(this, device, hwnd, desc, fullscreen, output, out);
     if result >= 0 && !out.is_null() {
+        // D3D12 下第一个参数是命令队列：记下来，D3D11on12 渲染要用。
+        remember_queue(*out, device);
         if !desc.is_null() {
             let d = &*desc;
             diag::log(&format!(
@@ -226,6 +410,7 @@ unsafe extern "system" fn create_swapchain_for_core_window_detour(
     );
     let result = original(this, device, core_window, desc, output, out);
     if result >= 0 && !out.is_null() {
+        remember_queue(*out, device);
         if !desc.is_null() {
             let d = &*desc;
             diag::log(&format!(
@@ -250,6 +435,7 @@ unsafe extern "system" fn create_swapchain_for_composition_detour(
     );
     let result = original(this, device, desc, output, out);
     if result >= 0 && !out.is_null() {
+        remember_queue(*out, device);
         if !desc.is_null() {
             let d = &*desc;
             diag::log(&format!(
@@ -262,6 +448,15 @@ unsafe extern "system" fn create_swapchain_for_composition_detour(
     result
 }
 
+/// 图形后端：决定走 D3D11 直连还是 D3D11on12。
+#[derive(Clone, Copy)]
+enum Backend {
+    D3D11,
+    D3D12,
+}
+
+static BACKEND: OnceLock<Backend> = OnceLock::new();
+
 /// 在 Present/Present1 内绘制覆盖层；只有连上后端（CORE 存在）时才动 GPU。
 unsafe fn render_overlay(this: *mut std::ffi::c_void) {
     // 诊断开关：disable-render 标记存在时只透传，不碰 GPU。
@@ -269,15 +464,41 @@ unsafe fn render_overlay(this: *mut std::ffi::c_void) {
     if *RENDER_DISABLED.get_or_init(|| crate::has_marker("disable-render")) {
         return;
     }
-    if let Some(core) = CORE.get() {
-        let swapchain = &*(this as *const windows::Win32::Graphics::Dxgi::IDXGISwapChain);
-        if d3d12::detect(swapchain) {
-            if D3D12_WARNED.swap(1, Ordering::Relaxed) == 0 {
-                diag::log("检测到 D3D12 设备，v1 覆盖层保持禁用");
-            }
-        } else {
-            d3d11::render_frame(swapchain, core, VISIBLE.load(Ordering::Relaxed));
+    // 游戏 Present 线程栈可能很小：剩余空间不足时直接跳过，避免把游戏带崩。
+    let (low, high, remaining) = thread_stack();
+    const MIN_STACK: usize = 256 * 1024;
+    if remaining < MIN_STACK {
+        if STACK_WARNED.swap(1, Ordering::Relaxed) == 0 {
+            diag::log(&format!(
+                "Present 线程栈不足，跳过覆盖层渲染: low={low:#x} high={high:#x} 剩余≈{} KB",
+                remaining / 1024
+            ));
         }
+        return;
+    }
+    if let Some(core) = CORE.get() {
+        // 关键：windows-rs 的接口是“存放对象指针”的透明结构。
+        // 不能把 this 的内存直接当成接口（那样 as_raw() 会取到对象的 vtable 指针），
+        // 必须用 from_raw 让结构体持有对象指针；ManuallyDrop 避免结束时 Release 游戏的交换链。
+        let swapchain = std::mem::ManuallyDrop::new(
+            <windows::Win32::Graphics::Dxgi::IDXGISwapChain as Interface>::from_raw(this),
+        );
+        let backend = *BACKEND.get_or_init(|| {
+            if d3d11::swapchain_has_d3d11(&swapchain) {
+                diag::log("图形后端判定：D3D11 直连");
+                Backend::D3D11
+            } else {
+                diag::log("图形后端判定：D3D12（走 D3D11on12）");
+                Backend::D3D12
+            }
+        });
+        let visible = VISIBLE.load(Ordering::Relaxed);
+        IN_RENDER.store(true, Ordering::Relaxed);
+        match backend {
+            Backend::D3D11 => d3d11::render_frame(&swapchain, core, visible),
+            Backend::D3D12 => d3d12::render_frame(&swapchain, core, visible),
+        }
+        IN_RENDER.store(false, Ordering::Relaxed);
     }
 }
 
@@ -288,11 +509,22 @@ unsafe extern "system" fn present_detour(
 ) -> i32 {
     let frame = PRESENT_FRAMES.fetch_add(1, Ordering::Relaxed);
     if frame == 0 {
-        diag::log(if CORE.get().is_some() {
-            "Present 首帧：开始渲染"
+        let vtable = *(this as *const *const usize) as usize;
+        let get_device = if vtable != 0 {
+            *((vtable + 7 * std::mem::size_of::<usize>()) as *const usize)
         } else {
-            "Present 已到达，但未连接后端，跳过绘制"
-        });
+            0
+        };
+        diag::log(&format!(
+            "Present 首帧：开始渲染 this={this:p} vtable={vtable:#x} GetDevice={} tid={}",
+            describe_addr(get_device),
+            windows::Win32::System::Threading::GetCurrentThreadId()
+        ));
+        let (low, high, remaining) = thread_stack();
+        diag::log(&format!(
+            "Present 线程栈: low={low:#x} high={high:#x} 剩余≈{} KB",
+            remaining / 1024
+        ));
     }
     let result = std::panic::catch_unwind(|| render_overlay(this));
     if result.is_err() {
@@ -304,7 +536,13 @@ unsafe extern "system" fn present_detour(
         diag::log(&format!("Present 第 {} 帧", frame + 1));
     }
     let original: PresentFn = std::mem::transmute(ORIGINAL_PRESENT.load(Ordering::Acquire));
-    original(this, sync_interval, flags)
+    let hr = original(this, sync_interval, flags);
+    if frame < 8 {
+        diag::log(&format!(
+            "Present 帧{frame}: this={this:p} sync={sync_interval} flags={flags:#x} 原始返回={hr:#x}"
+        ));
+    }
+    hr
 }
 
 unsafe extern "system" fn present1_detour(
@@ -344,6 +582,8 @@ unsafe extern "system" fn resize_detour(
     swapchain_flags: u32,
 ) -> i32 {
     let original: ResizeBuffersFn = std::mem::transmute(ORIGINAL_RESIZE.load(Ordering::Acquire));
+    // 包装资源持有后台缓冲引用，必须在重建前丢弃，否则 ResizeBuffers 会失败。
+    let _ = std::panic::catch_unwind(d3d12::on_resize);
     let result = original(
         this,
         buffer_count,

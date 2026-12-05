@@ -77,6 +77,12 @@ pub(crate) fn has_marker(name: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// 把函数地址解析成“模块名+偏移”，用于确认 vtable 槽位归属。
+#[cfg(windows)]
+pub(crate) fn describe_addr(addr: usize) -> String {
+    hooks::describe_addr(addr)
+}
+
 #[cfg(windows)]
 #[no_mangle]
 pub extern "system" fn DllMain(

@@ -9,7 +9,7 @@ use copper_mod_render::shaders::{
     HLSL_UI_VS,
 };
 use copper_mod_render::{
-    Batch, BatchKind, Color, DrawList, Rect, Vertex, MAX_INDICES, MAX_VERTICES,
+    Batch, BatchKind, Color, DrawList, PaintRect, Rect, Vertex, MAX_INDICES, MAX_VERTICES,
 };
 use std::ffi::c_void;
 use std::sync::{Mutex, OnceLock};
@@ -20,7 +20,7 @@ use windows::Win32::Graphics::Direct3D::{ID3DBlob, D3D_PRIMITIVE_TOPOLOGY_TRIANG
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R32G32B32A32_FLOAT,
-    DXGI_FORMAT_R32G32_FLOAT, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
+    DXGI_FORMAT_R32G32_FLOAT, DXGI_FORMAT_R32_UINT, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::IDXGISwapChain;
 
@@ -98,6 +98,80 @@ pub fn on_resize() {
     }
 }
 
+/// 日志限流：同一路径每帧都会走到，只写前若干条，避免拖慢游戏。
+pub(crate) fn log_limited(message: &str) {
+    static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    if COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 6 {
+        diag::log(message);
+    }
+}
+
+/// 交换链 GetDevice 的裸 vtable 类型（绕开 windows-rs 封装）。
+type RawGetDeviceFn = unsafe extern "system" fn(
+    *mut std::ffi::c_void,
+    *const windows::core::GUID,
+    *mut *mut std::ffi::c_void,
+) -> i32;
+
+/// 直接按交换链 vtable 槽 7 调用 GetDevice，返回 HRESULT 与输出指针。
+pub(crate) unsafe fn raw_get_device(
+    this: *mut std::ffi::c_void,
+    iid: &windows::core::GUID,
+) -> (i32, *mut std::ffi::c_void) {
+    if this.is_null() {
+        return (i32::MIN, std::ptr::null_mut());
+    }
+    let vtable = *(this as *const *const usize) as usize;
+    if vtable == 0 {
+        return (i32::MIN, std::ptr::null_mut());
+    }
+    let get_device = std::mem::transmute::<usize, RawGetDeviceFn>(
+        *((vtable + 7 * std::mem::size_of::<usize>()) as *const usize),
+    );
+    let mut out: *mut std::ffi::c_void = std::ptr::null_mut();
+    let hr = get_device(this, iid, &mut out);
+    (hr, out)
+}
+
+/// 交换链背后是不是 D3D11 设备。新版 Bedrock 走 D3D12，此时要改用 D3D11on12。
+pub(crate) fn swapchain_has_d3d11(swapchain: &IDXGISwapChain) -> bool {
+    unsafe {
+        let (hr, out) = raw_get_device(
+            Interface::as_raw(swapchain),
+            &<ID3D11Device as Interface>::IID,
+        );
+        if hr < 0 || out.is_null() {
+            return false;
+        }
+        // 探测得到的引用立刻释放，避免泄漏。
+        drop(ID3D11Device::from_raw(out));
+        true
+    }
+}
+
+unsafe fn probe_device(
+    swapchain: &IDXGISwapChain,
+    stage: &str,
+) -> Option<(ID3D11Device, ID3D11DeviceContext, usize)> {
+    let (hr, out) = raw_get_device(
+        Interface::as_raw(swapchain),
+        &<ID3D11Device as Interface>::IID,
+    );
+    if hr < 0 || out.is_null() {
+        log_limited(&format!("{stage}: GetDevice(D3D11) hr={hr:#x}，放弃 D3D11 渲染"));
+        return None;
+    }
+    let device = ID3D11Device::from_raw(out);
+    let context: ID3D11DeviceContext = match device.GetImmediateContext() {
+        Ok(context) => context,
+        Err(error) => {
+            log_limited(&format!("{stage}: GetImmediateContext 失败 {error}"));
+            return None;
+        }
+    };
+    Some((device, context, out as usize))
+}
+
 pub fn render_frame(swapchain: &IDXGISwapChain, core: &ModCore, visible: bool) {
     if !visible {
         return;
@@ -106,7 +180,7 @@ pub fn render_frame(swapchain: &IDXGISwapChain, core: &ModCore, visible: bool) {
         render_inner(swapchain, None, Some(core), true)
     }));
     if result.is_err() {
-        diag::log("Present 渲染 panic，本帧跳过");
+        log_limited("Present 渲染 panic，本帧跳过");
     }
 }
 
@@ -116,7 +190,7 @@ pub fn render_list(swapchain: &IDXGISwapChain, list: &DrawList, backdrop: bool) 
         render_inner(swapchain, Some(list), None, backdrop)
     }));
     if result.is_err() {
-        diag::log("Present 渲染 panic，本帧跳过");
+        log_limited("Present 渲染 panic，本帧跳过");
     }
 }
 
@@ -126,31 +200,40 @@ unsafe fn render_inner(
     core: Option<&ModCore>,
     backdrop: bool,
 ) {
-    let device: ID3D11Device = match swapchain.GetDevice() {
-        Ok(device) => device,
-        Err(_) => return,
+    let Some((device, context, device_raw)) = probe_device(swapchain, "渲染") else {
+        return;
     };
-    let context: ID3D11DeviceContext = match device.GetImmediateContext() {
-        Ok(context) => context,
-        Err(_) => return,
+    let backbuffer: ID3D11Texture2D = match swapchain.GetBuffer(0) {
+        Ok(buffer) => buffer,
+        Err(error) => {
+            log_limited(&format!("GetBuffer 失败: {error}"));
+            return;
+        }
     };
-    let device_raw = Interface::as_raw(&device) as usize;
-    static FIRST_DEVICE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    if FIRST_DEVICE.swap(1, std::sync::atomic::Ordering::Relaxed) == 0 {
-        let thread_id = windows::Win32::System::Threading::GetCurrentThreadId();
-        let mut deferred: Option<ID3D11DeviceContext> = None;
-        let context_probe = if device.CreateDeferredContext(0, Some(&mut deferred)).is_ok() {
-            "deferred-ok"
-        } else {
-            "deferred-fail"
-        };
-        diag::log(&format!(
-            "设备信息: feature={:?} tid={} {context_probe}",
-            device.GetFeatureLevel(),
-            thread_id
-        ));
+    if let Err(error) = render_texture(
+        &device,
+        &context,
+        device_raw,
+        &backbuffer,
+        core,
+        provided,
+        backdrop,
+    ) {
+        log_limited(&format!("D3D11 绘制失败: {error}"));
     }
+}
 
+/// 真正的绘制入口：给定 D3D11 设备、上下文与后台缓冲。
+/// D3D11 直连与 D3D11on12 两条路径都走这里，保证管线只有一份。
+pub(crate) unsafe fn render_texture(
+    device: &ID3D11Device,
+    context: &ID3D11DeviceContext,
+    device_raw: usize,
+    backbuffer: &ID3D11Texture2D,
+    core: Option<&ModCore>,
+    provided: Option<&DrawList>,
+    backdrop: bool,
+) -> Result<(), String> {
     let mut slot = gpu_slot()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -159,27 +242,27 @@ unsafe fn render_inner(
         None => true,
     };
     if recreate {
-        match Gpu::new(&device, &context, device_raw) {
+        match Gpu::new(device, context, device_raw) {
             Ok(gpu) => {
                 *slot = Some(gpu);
                 diag::log("D3D11 资源创建完成");
             }
             Err(error) => {
-                diag::log(&format!("D3D11 资源创建失败: {error}"));
-                return;
+                return Err(format!("D3D11 资源创建失败: {error}"));
             }
         }
     }
     let Some(gpu) = slot.as_mut() else {
-        return;
+        return Ok(());
     };
     if gpu.failed {
-        return;
+        return Ok(());
     }
-    if let Err(error) = gpu.draw(swapchain, core, provided, backdrop) {
-        diag::log(&format!("D3D11 绘制失败，禁用覆盖层: {error}"));
+    if let Err(error) = gpu.draw(backbuffer, core, provided, backdrop) {
         gpu.failed = true;
+        return Err(format!("D3D11 绘制失败，禁用覆盖层: {error}"));
     }
+    Ok(())
 }
 
 impl Gpu {
@@ -426,14 +509,11 @@ impl Gpu {
 
     unsafe fn draw(
         &mut self,
-        swapchain: &IDXGISwapChain,
+        backbuffer: &ID3D11Texture2D,
         core: Option<&ModCore>,
         provided: Option<&DrawList>,
         backdrop: bool,
     ) -> Result<(), String> {
-        let backbuffer: ID3D11Texture2D = swapchain
-            .GetBuffer(0)
-            .map_err(|error| format!("GetBuffer: {error}"))?;
         let mut desc = D3D11_TEXTURE2D_DESC::default();
         backbuffer.GetDesc(&mut desc);
         if desc.Width == 0 || desc.Height == 0 {
@@ -447,8 +527,9 @@ impl Gpu {
         }
         let mut rtv = None;
         self.device
-            .CreateRenderTargetView(&backbuffer, None, Some(&mut rtv))
+            .CreateRenderTargetView(backbuffer, None, Some(&mut rtv))
             .map_err(|error| format!("CreateRenderTargetView: {error}"))?;
+        let rtv = rtv.ok_or("CreateRenderTargetView 未返回视图")?;
 
         let built;
         let list = match provided {
@@ -471,6 +552,12 @@ impl Gpu {
         if batches.is_empty() {
             return Ok(());
         }
+        log_limited(&format!(
+            "绘制批次 {} 个，顶点 {} 个，首顶点 {:?}",
+            batches.len(),
+            self.vertices.len(),
+            self.vertices.first().map(|vertex| vertex.pos)
+        ));
         let backdrop = backdrop && batches.iter().any(|batch| batch.kind == BatchKind::Blur);
 
         // 保存游戏状态。
@@ -530,14 +617,14 @@ impl Gpu {
 
         let time = demo_clock();
         if backdrop {
-            self.prepare_backdrop(&backbuffer, desc.Width, desc.Height, time)?;
+            self.prepare_backdrop(backbuffer, desc.Width, desc.Height, time)?;
             if FIRST_BACKDROP.swap(1, std::sync::atomic::Ordering::Relaxed) == 0 {
                 diag::log("背景捕获/模糊链完成");
             }
         }
 
         // 设置覆盖层管线。
-        let render_targets = [rtv.clone()];
+        let render_targets = [Some(rtv.clone())];
         self.context
             .OMSetRenderTargets(Some(&render_targets), None::<&ID3D11DepthStencilView>);
         let viewport = D3D11_VIEWPORT {
@@ -564,7 +651,7 @@ impl Gpu {
             Some(&0),
         );
         self.context
-            .IASetIndexBuffer(&self.index_buffer, DXGI_FORMAT_UNKNOWN, 0);
+            .IASetIndexBuffer(&self.index_buffer, DXGI_FORMAT_R32_UINT, 0);
         self.context.VSSetShader(&self.vs, None);
         self.context
             .VSSetConstantBuffers(0, Some(&[Some(self.constants.clone())]));
@@ -834,7 +921,7 @@ impl Gpu {
             Some(&0),
         );
         self.context
-            .IASetIndexBuffer(&self.index_buffer, DXGI_FORMAT_UNKNOWN, 0);
+            .IASetIndexBuffer(&self.index_buffer, DXGI_FORMAT_R32_UINT, 0);
         self.context.VSSetShader(&self.vs, None);
         self.context
             .VSSetConstantBuffers(0, Some(&[Some(self.constants.clone())]));
@@ -975,6 +1062,16 @@ fn build_list(core: &ModCore, width: f32, height: f32) -> DrawList {
         has_cover: core.cover().is_some(),
     };
     crate::demo::build(data, &mut list, width, height);
+    // 诊断开关：debug-fill 标记存在时叠加一块不透明色块，
+    // 用来确认“绘制是否真的进入了被呈现的后台缓冲”。
+    static DEBUG_FILL: OnceLock<bool> = OnceLock::new();
+    if *DEBUG_FILL.get_or_init(|| crate::has_marker("debug-fill")) {
+        list.push_rect(PaintRect::filled(
+            Rect::new(48.0, 48.0, 360.0, 180.0),
+            0.0,
+            Color::rgba(255, 0, 255, 255),
+        ));
+    }
     list
 }
 
