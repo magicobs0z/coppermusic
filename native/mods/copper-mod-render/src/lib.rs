@@ -1,4 +1,4 @@
-//! 平台无关渲染数据：DrawList、32 B 顶点、批次与内嵌着色器。
+//! 平台无关渲染数据：DrawList、72 字节顶点、批次与内嵌着色器。
 //!
 //! D3D11 / GLES 后端只负责创建资源、上传纹理、按 [`Batch`] 提交 draw call。
 
@@ -102,11 +102,23 @@ pub struct PaintText {
     pub glyphs: Vec<Glyph>,
 }
 
+/// 液态玻璃背景。后端采样两级模糊背景，按圆角 SDF 裁切并做染色、加深、
+/// 边缘折射与镜面高光。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PaintBlur {
     pub rect: Rect,
     pub radius: f32,
-    pub strength: f32,
+    /// 0 = 清透（轻度模糊），1 = 磨砂（重度模糊）。
+    pub frost: f32,
+    /// 边缘折射位移，逻辑像素。
+    pub refraction: f32,
+    /// 背景加深强度，0..1。
+    pub darken: f32,
+    /// rgb 染色，a 为染色强度。
+    pub tint: Color,
+    pub opacity: f32,
+    /// 高光扫光相位偏移，0..1。
+    pub highlight: f32,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -136,10 +148,14 @@ pub struct Batch {
     pub base_vertex: i32,
 }
 
-/// 56 字节顶点：pos、uv、color、params、extra（半宽半高）。
+/// 72 字节顶点：pos、uv、color、params、extra（半宽半高）、misc（玻璃参数）。
 ///
 /// UI：`params = (中心 x, 中心 y, 圆角, 边框)`，`extra = (半宽, 半高)`。
-/// 图片：`params = (圆角, 透明度, 0, 0)`；模糊：`params = (圆角, 强度, 0, 0)`。
+/// 图片：`params = (圆角, 透明度, 中心 x, 中心 y)`，`uv = 图集 UV`。
+/// 玻璃：`params = (中心 x, 中心 y, 圆角, 磨砂)`，`extra = (半宽, 半高)`，
+/// `color = 染色`，`misc = (折射, 加深, 不透明度, 扫光相位)`。
+///
+/// `misc` 单独占一个顶点属性，避免玻璃的四个标量挤占图集 UV。
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Vertex {
@@ -148,6 +164,7 @@ pub struct Vertex {
     pub color: [f32; 4],
     pub params: [f32; 4],
     pub extra: [f32; 2],
+    pub misc: [f32; 4],
 }
 
 pub struct DrawList {
@@ -258,6 +275,7 @@ impl DrawList {
                             rect.border_width,
                         ],
                         [rect.rect.w * 0.5, rect.rect.h * 0.5],
+                        [0.0; 4],
                         &mut current,
                         &mut batches,
                         BatchKind::Ui,
@@ -270,10 +288,16 @@ impl DrawList {
                         vertices,
                         indices,
                         blur.rect,
-                        [0.0, 0.0, 1.0, 1.0],
-                        Color::WHITE,
-                        [blur.radius, blur.strength, 0.0, 0.0],
+                        [0.0, 0.0, 0.0, 0.0],
+                        blur.tint,
+                        [
+                            blur.rect.x + blur.rect.w * 0.5,
+                            blur.rect.y + blur.rect.h * 0.5,
+                            blur.radius,
+                            blur.frost,
+                        ],
                         [blur.rect.w * 0.5, blur.rect.h * 0.5],
+                        [blur.refraction, blur.darken, blur.opacity, blur.highlight],
                         &mut current,
                         &mut batches,
                         BatchKind::Blur,
@@ -295,6 +319,7 @@ impl DrawList {
                             image.rect.y + image.rect.h * 0.5,
                         ],
                         [image.rect.w * 0.5, image.rect.h * 0.5],
+                        [0.0; 4],
                         &mut current,
                         &mut batches,
                         BatchKind::Image,
@@ -312,6 +337,7 @@ impl DrawList {
                             text.color,
                             [0.0; 4],
                             [glyph.rect.w * 0.5, glyph.rect.h * 0.5],
+                            [0.0; 4],
                             &mut current,
                             &mut batches,
                             BatchKind::Text,
@@ -336,6 +362,7 @@ fn emit_quad(
     color: Color,
     params: [f32; 4],
     extra: [f32; 2],
+    misc: [f32; 4],
     current: &mut Option<Batch>,
     batches: &mut Vec<Batch>,
     kind: BatchKind,
@@ -357,6 +384,7 @@ fn emit_quad(
             color: color.0,
             params,
             extra,
+            misc,
         },
         Vertex {
             pos: [x1, y0],
@@ -364,6 +392,7 @@ fn emit_quad(
             color: color.0,
             params,
             extra,
+            misc,
         },
         Vertex {
             pos: [x1, y1],
@@ -371,6 +400,7 @@ fn emit_quad(
             color: color.0,
             params,
             extra,
+            misc,
         },
         Vertex {
             pos: [x0, y1],
@@ -378,6 +408,7 @@ fn emit_quad(
             color: color.0,
             params,
             extra,
+            misc,
         },
     ]);
     let index_base = indices.len() as u32;
@@ -444,8 +475,8 @@ mod tests {
 
     #[test]
     fn vertex_layout_is_stable() {
-        assert_eq!(size_of::<Vertex>(), 56);
-        assert_eq!(size_of::<[f32; 14]>(), 56);
+        assert_eq!(size_of::<Vertex>(), 72);
+        assert_eq!(size_of::<[f32; 18]>(), 72);
     }
 
     #[test]

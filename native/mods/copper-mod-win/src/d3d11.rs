@@ -2,13 +2,14 @@
 //!
 //! 只做后端：圆角、边框、图片、模糊与进度条；文本依赖上层提供的字形图集。
 
+use crate::diag;
 use copper_mod_core::ModCore;
 use copper_mod_render::shaders::{
-    HLSL_DOWNSAMPLE_PS, HLSL_TEXTURE_PS, HLSL_TEXT_PS, HLSL_UI_PS, HLSL_UI_VS,
+    HLSL_BLUR_PS, HLSL_DOWNSAMPLE_PS, HLSL_GLASS_PS, HLSL_TEXTURE_PS, HLSL_TEXT_PS, HLSL_UI_PS,
+    HLSL_UI_VS,
 };
 use copper_mod_render::{
-    Batch, BatchKind, Color, DrawList, PaintBlur, PaintImage, PaintRect, Rect, Vertex, MAX_INDICES,
-    MAX_VERTICES,
+    Batch, BatchKind, Color, DrawList, Rect, Vertex, MAX_INDICES, MAX_VERTICES,
 };
 use std::ffi::c_void;
 use std::sync::{Mutex, OnceLock};
@@ -32,25 +33,56 @@ struct Gpu {
     ps_text: ID3D11PixelShader,
     ps_texture: ID3D11PixelShader,
     ps_downsample: ID3D11PixelShader,
+    ps_blur: ID3D11PixelShader,
+    ps_glass: ID3D11PixelShader,
     layout: ID3D11InputLayout,
     vertex_buffer: ID3D11Buffer,
     index_buffer: ID3D11Buffer,
+    fullscreen_buffer: ID3D11Buffer,
     constants: ID3D11Buffer,
+    blur_constants: ID3D11Buffer,
     sampler: ID3D11SamplerState,
     blend: ID3D11BlendState,
     raster: ID3D11RasterizerState,
     depth: ID3D11DepthStencilState,
     cover_srv: Option<ID3D11ShaderResourceView>,
     cover_hash: u64,
-    backbuffer_copy: Option<ID3D11Texture2D>,
-    backbuffer_srv: Option<ID3D11ShaderResourceView>,
-    backbuffer_size: (u32, u32),
+    backdrop: Option<Backdrop>,
     vertices: Vec<Vertex>,
     indices: Vec<u32>,
     failed: bool,
 }
 
+/// 一张可渲染目标 + 可采样纹理。
+struct Surface {
+    /// 仅为保持纹理存活，实际绘制只用到 rtv / srv。
+    #[allow(dead_code)]
+    texture: ID3D11Texture2D,
+    rtv: ID3D11RenderTargetView,
+    srv: ID3D11ShaderResourceView,
+    width: u32,
+    height: u32,
+}
+
+/// 液态玻璃背景：原图 → 1/2 → 1/4 soft（两级高斯）→ 1/8 frost（三级高斯）。
+struct Backdrop {
+    capture: ID3D11Texture2D,
+    capture_srv: ID3D11ShaderResourceView,
+    half: Surface,
+    soft_a: Surface,
+    soft_b: Surface,
+    frost_a: Surface,
+    frost_b: Surface,
+    width: u32,
+    height: u32,
+    format: DXGI_FORMAT,
+}
+
 static GPU: OnceLock<Mutex<Option<Gpu>>> = OnceLock::new();
+/// 只记录一次首帧信息，用于确认游戏内管线已真正开始绘制。
+static FIRST_DRAW: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static FIRST_BACKDROP: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static FIRST_SUBMIT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 fn gpu_slot() -> &'static Mutex<Option<Gpu>> {
     GPU.get_or_init(|| Mutex::new(None))
@@ -62,9 +94,7 @@ pub fn on_resize() {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .as_mut()
     {
-        gpu.backbuffer_copy = None;
-        gpu.backbuffer_srv = None;
-        gpu.backbuffer_size = (0, 0);
+        gpu.backdrop = None;
     }
 }
 
@@ -73,14 +103,29 @@ pub fn render_frame(swapchain: &IDXGISwapChain, core: &ModCore, visible: bool) {
         return;
     }
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-        render_inner(swapchain, core)
+        render_inner(swapchain, None, Some(core), true)
     }));
     if result.is_err() {
-        eprintln!("[copper-mod] Present 渲染 panic，本帧跳过");
+        diag::log("Present 渲染 panic，本帧跳过");
     }
 }
 
-unsafe fn render_inner(swapchain: &IDXGISwapChain, core: &ModCore) {
+/// 独立验证程序使用的入口：直接绘制给定的 DrawList。
+pub fn render_list(swapchain: &IDXGISwapChain, list: &DrawList, backdrop: bool) {
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        render_inner(swapchain, Some(list), None, backdrop)
+    }));
+    if result.is_err() {
+        diag::log("Present 渲染 panic，本帧跳过");
+    }
+}
+
+unsafe fn render_inner(
+    swapchain: &IDXGISwapChain,
+    provided: Option<&DrawList>,
+    core: Option<&ModCore>,
+    backdrop: bool,
+) {
     let device: ID3D11Device = match swapchain.GetDevice() {
         Ok(device) => device,
         Err(_) => return,
@@ -90,6 +135,21 @@ unsafe fn render_inner(swapchain: &IDXGISwapChain, core: &ModCore) {
         Err(_) => return,
     };
     let device_raw = Interface::as_raw(&device) as usize;
+    static FIRST_DEVICE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    if FIRST_DEVICE.swap(1, std::sync::atomic::Ordering::Relaxed) == 0 {
+        let thread_id = windows::Win32::System::Threading::GetCurrentThreadId();
+        let mut deferred: Option<ID3D11DeviceContext> = None;
+        let context_probe = if device.CreateDeferredContext(0, Some(&mut deferred)).is_ok() {
+            "deferred-ok"
+        } else {
+            "deferred-fail"
+        };
+        diag::log(&format!(
+            "设备信息: feature={:?} tid={} {context_probe}",
+            device.GetFeatureLevel(),
+            thread_id
+        ));
+    }
 
     let mut slot = gpu_slot()
         .lock()
@@ -100,9 +160,12 @@ unsafe fn render_inner(swapchain: &IDXGISwapChain, core: &ModCore) {
     };
     if recreate {
         match Gpu::new(&device, &context, device_raw) {
-            Ok(gpu) => *slot = Some(gpu),
+            Ok(gpu) => {
+                *slot = Some(gpu);
+                diag::log("D3D11 资源创建完成");
+            }
             Err(error) => {
-                eprintln!("[copper-mod] D3D11 资源创建失败: {error}");
+                diag::log(&format!("D3D11 资源创建失败: {error}"));
                 return;
             }
         }
@@ -113,8 +176,8 @@ unsafe fn render_inner(swapchain: &IDXGISwapChain, core: &ModCore) {
     if gpu.failed {
         return;
     }
-    if let Err(error) = gpu.draw(swapchain, core) {
-        eprintln!("[copper-mod] D3D11 绘制失败，禁用覆盖层: {error}");
+    if let Err(error) = gpu.draw(swapchain, core, provided, backdrop) {
+        diag::log(&format!("D3D11 绘制失败，禁用覆盖层: {error}"));
         gpu.failed = true;
     }
 }
@@ -127,15 +190,20 @@ impl Gpu {
     ) -> Result<Self, String> {
         let vertex_blob = compile(HLSL_UI_VS, "VSMain", "vs_5_0")?;
         let vs_bytes = blob_bytes(&vertex_blob);
+        diag::log("Gpu: VS 编译完成");
         let mut vs = None;
         device
             .CreateVertexShader(vs_bytes, None, Some(&mut vs))
             .map_err(|error| format!("CreateVertexShader: {error}"))?;
+        diag::log("Gpu: VS 创建完成");
 
         let ps_ui = create_pixel_shader(device, HLSL_UI_PS, "ui")?;
         let ps_text = create_pixel_shader(device, HLSL_TEXT_PS, "text")?;
         let ps_texture = create_pixel_shader(device, HLSL_TEXTURE_PS, "texture")?;
         let ps_downsample = create_pixel_shader(device, HLSL_DOWNSAMPLE_PS, "downsample")?;
+        let ps_blur = create_pixel_shader(device, HLSL_BLUR_PS, "blur")?;
+        let ps_glass = create_pixel_shader(device, HLSL_GLASS_PS, "glass")?;
+        diag::log("Gpu: 全部像素着色器完成");
 
         let elements = [
             input_element(c"POSITION", 0, DXGI_FORMAT_R32G32_FLOAT, 0),
@@ -143,11 +211,13 @@ impl Gpu {
             input_element(c"COLOR", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 16),
             input_element(c"TEXCOORD", 1, DXGI_FORMAT_R32G32B32A32_FLOAT, 32),
             input_element(c"TEXCOORD", 2, DXGI_FORMAT_R32G32_FLOAT, 48),
+            input_element(c"TEXCOORD", 3, DXGI_FORMAT_R32G32B32A32_FLOAT, 56),
         ];
         let mut layout = None;
         device
             .CreateInputLayout(&elements, vs_bytes, Some(&mut layout))
             .map_err(|error| format!("CreateInputLayout: {error}"))?;
+        diag::log("Gpu: 输入布局完成");
 
         let vertex_buffer = create_buffer(
             device,
@@ -185,6 +255,63 @@ impl Gpu {
             D3D11_CPU_ACCESS_WRITE.0 as u32,
             None,
         )?;
+        let blur_constants = create_buffer(
+            device,
+            16,
+            D3D11_USAGE_DYNAMIC,
+            D3D11_BIND_CONSTANT_BUFFER,
+            D3D11_CPU_ACCESS_WRITE.0 as u32,
+            None,
+        )?;
+        let fullscreen_buffer = {
+            let quad = [
+                Vertex {
+                    pos: [0.0, 0.0],
+                    uv: [0.0, 0.0],
+                    color: Color::WHITE.0,
+                    params: [0.0; 4],
+                    extra: [0.0; 2],
+                    misc: [0.0; 4],
+                },
+                Vertex {
+                    pos: [1.0, 0.0],
+                    uv: [1.0, 0.0],
+                    color: Color::WHITE.0,
+                    params: [0.0; 4],
+                    extra: [0.0; 2],
+                    misc: [0.0; 4],
+                },
+                Vertex {
+                    pos: [1.0, 1.0],
+                    uv: [1.0, 1.0],
+                    color: Color::WHITE.0,
+                    params: [0.0; 4],
+                    extra: [0.0; 2],
+                    misc: [0.0; 4],
+                },
+                Vertex {
+                    pos: [0.0, 1.0],
+                    uv: [0.0, 1.0],
+                    color: Color::WHITE.0,
+                    params: [0.0; 4],
+                    extra: [0.0; 2],
+                    misc: [0.0; 4],
+                },
+            ];
+            let data = D3D11_SUBRESOURCE_DATA {
+                pSysMem: quad.as_ptr() as *const c_void,
+                SysMemPitch: 0,
+                SysMemSlicePitch: 0,
+            };
+            create_buffer(
+                device,
+                std::mem::size_of_val(&quad) as u32,
+                D3D11_USAGE_IMMUTABLE,
+                D3D11_BIND_VERTEX_BUFFER,
+                0,
+                Some(&data),
+            )?
+        };
 
         let sampler = {
             let desc = D3D11_SAMPLER_DESC {
@@ -276,26 +403,34 @@ impl Gpu {
             ps_text,
             ps_texture,
             ps_downsample,
+            ps_blur,
+            ps_glass,
             layout,
             vertex_buffer,
             index_buffer,
+            fullscreen_buffer,
             constants,
+            blur_constants,
             sampler,
             blend,
             raster,
             depth,
             cover_srv: None,
             cover_hash: 0,
-            backbuffer_copy: None,
-            backbuffer_srv: None,
-            backbuffer_size: (0, 0),
+            backdrop: None,
             vertices: Vec::with_capacity(MAX_VERTICES),
             indices: Vec::with_capacity(MAX_INDICES),
             failed: false,
         })
     }
 
-    unsafe fn draw(&mut self, swapchain: &IDXGISwapChain, core: &ModCore) -> Result<(), String> {
+    unsafe fn draw(
+        &mut self,
+        swapchain: &IDXGISwapChain,
+        core: Option<&ModCore>,
+        provided: Option<&DrawList>,
+        backdrop: bool,
+    ) -> Result<(), String> {
         let backbuffer: ID3D11Texture2D = swapchain
             .GetBuffer(0)
             .map_err(|error| format!("GetBuffer: {error}"))?;
@@ -304,27 +439,39 @@ impl Gpu {
         if desc.Width == 0 || desc.Height == 0 {
             return Ok(());
         }
+        if FIRST_DRAW.swap(1, std::sync::atomic::Ordering::Relaxed) == 0 {
+            diag::log(&format!(
+                "D3D11 首帧绘制 {}x{} format={:?} backdrop={backdrop}",
+                desc.Width, desc.Height, desc.Format
+            ));
+        }
         let mut rtv = None;
         self.device
             .CreateRenderTargetView(&backbuffer, None, Some(&mut rtv))
             .map_err(|error| format!("CreateRenderTargetView: {error}"))?;
 
-        let list = build_list(core, desc.Width as f32, desc.Height as f32);
+        let built;
+        let list = match provided {
+            Some(list) => list,
+            None => {
+                let core = core.ok_or("缺少 ModCore，无法生成绘制列表")?;
+                built = build_list(core, desc.Width as f32, desc.Height as f32);
+                &built
+            }
+        };
         if list.is_empty() {
             return Ok(());
         }
-        self.update_cover(core)?;
+        if let (None, Some(core)) = (provided, core) {
+            self.update_cover(core)?;
+        }
         self.vertices.clear();
         self.indices.clear();
         let batches = list.build(&mut self.vertices, &mut self.indices);
         if batches.is_empty() {
             return Ok(());
         }
-
-        let needs_blur = batches.iter().any(|batch| batch.kind == BatchKind::Blur);
-        if needs_blur {
-            self.update_backbuffer_copy(&backbuffer, desc.Width, desc.Height)?;
-        }
+        let backdrop = backdrop && batches.iter().any(|batch| batch.kind == BatchKind::Blur);
 
         // 保存游戏状态。
         let old_layout = self.context.IAGetInputLayout().ok();
@@ -355,7 +502,7 @@ impl Gpu {
         self.context.VSGetConstantBuffers(0, Some(&mut old_vs_cb));
         let mut old_ps_cb = [None];
         self.context.PSGetConstantBuffers(0, Some(&mut old_ps_cb));
-        let mut old_srv = [None];
+        let mut old_srv = [None, None];
         self.context.PSGetShaderResources(0, Some(&mut old_srv));
         let mut old_samplers = [None];
         self.context.PSGetSamplers(0, Some(&mut old_samplers));
@@ -380,6 +527,14 @@ impl Gpu {
         let mut old_viewport = D3D11_VIEWPORT::default();
         self.context
             .RSGetViewports(&mut viewport_count, Some(&mut old_viewport));
+
+        let time = demo_clock();
+        if backdrop {
+            self.prepare_backdrop(&backbuffer, desc.Width, desc.Height, time)?;
+            if FIRST_BACKDROP.swap(1, std::sync::atomic::Ordering::Relaxed) == 0 {
+                diag::log("背景捕获/模糊链完成");
+            }
+        }
 
         // 设置覆盖层管线。
         let render_targets = [rtv.clone()];
@@ -434,7 +589,7 @@ impl Gpu {
         );
         self.context.Unmap(&self.vertex_buffer, 0);
 
-        let globals = [desc.Width as f32, desc.Height as f32, 0.0, 0.0];
+        let globals = [desc.Width as f32, desc.Height as f32, time as f32, 0.0];
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
         self.context
             .Map(
@@ -449,9 +604,15 @@ impl Gpu {
         self.context.Unmap(&self.constants, 0);
         self.context
             .VSSetConstantBuffers(0, Some(&[Some(self.constants.clone())]));
+        // 玻璃着色器用同一份 b0 读取 viewport 与 time。
+        self.context
+            .PSSetConstantBuffers(0, Some(&[Some(self.constants.clone())]));
 
         for batch in &batches {
-            self.draw_batch(batch, core);
+            self.draw_batch(batch);
+        }
+        if FIRST_SUBMIT.swap(1, std::sync::atomic::Ordering::Relaxed) == 0 {
+            diag::log("首帧绘制提交完成");
         }
 
         // 恢复游戏状态。
@@ -480,20 +641,27 @@ impl Gpu {
         Ok(())
     }
 
-    unsafe fn draw_batch(&self, batch: &Batch, _core: &ModCore) {
+    unsafe fn draw_batch(&self, batch: &Batch) {
         let shader = match batch.kind {
             BatchKind::Ui => &self.ps_ui,
             BatchKind::Text => &self.ps_text,
             BatchKind::Image => &self.ps_texture,
-            BatchKind::Blur => &self.ps_downsample,
+            BatchKind::Blur => &self.ps_glass,
         };
         self.context.PSSetShader(shader, None);
         let srv = match batch.kind {
             BatchKind::Image | BatchKind::Text => self.cover_srv.clone(),
-            BatchKind::Blur => self.backbuffer_srv.clone(),
+            BatchKind::Blur => None,
             BatchKind::Ui => None,
         };
-        self.context.PSSetShaderResources(0, Some(&[srv]));
+        if batch.kind == BatchKind::Blur {
+            if let Some(backdrop) = &self.backdrop {
+                let srvs = [Some(backdrop.soft_a.srv.clone()), Some(backdrop.frost_a.srv.clone())];
+                self.context.PSSetShaderResources(0, Some(&srvs));
+            }
+        } else {
+            self.context.PSSetShaderResources(0, Some(&[srv]));
+        }
         self.context
             .DrawIndexed(batch.index_count, batch.index_start, 0);
     }
@@ -540,97 +708,273 @@ impl Gpu {
         Ok(())
     }
 
-    unsafe fn update_backbuffer_copy(
+    unsafe fn create_backdrop(&self, desc: &D3D11_TEXTURE2D_DESC) -> Result<Backdrop, String> {
+        let format = desc.Format;
+        let capture_desc = D3D11_TEXTURE2D_DESC {
+            Width: desc.Width,
+            Height: desc.Height,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: format,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        let mut capture: Option<ID3D11Texture2D> = None;
+        self.device
+            .CreateTexture2D(&capture_desc, None, Some(&mut capture))
+            .map_err(|error| format!("CreateTexture2D(capture): {error}"))?;
+        let capture = capture.ok_or("CreateTexture2D(capture) 未返回纹理")?;
+        let mut capture_srv = None;
+        self.device
+            .CreateShaderResourceView(&capture, None, Some(&mut capture_srv))
+            .map_err(|error| format!("CreateShaderResourceView(capture): {error}"))?;
+        let capture_srv = capture_srv.ok_or("CreateShaderResourceView(capture) 未返回视图")?;
+
+        let surface = |width: u32, height: u32| -> Result<Surface, String> {
+            let surface_desc = D3D11_TEXTURE2D_DESC {
+                Width: width,
+                Height: height,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: format,
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
+                Usage: D3D11_USAGE_DEFAULT,
+                BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
+                CPUAccessFlags: 0,
+                MiscFlags: 0,
+            };
+            let mut texture: Option<ID3D11Texture2D> = None;
+            self.device
+                .CreateTexture2D(&surface_desc, None, Some(&mut texture))
+                .map_err(|error| format!("CreateTexture2D(blur {width}x{height}): {error}"))?;
+            let texture = texture.ok_or("CreateTexture2D(blur) 未返回纹理")?;
+            let mut rtv = None;
+            self.device
+                .CreateRenderTargetView(&texture, None, Some(&mut rtv))
+                .map_err(|error| format!("CreateRenderTargetView(blur): {error}"))?;
+            let rtv = rtv.ok_or("CreateRenderTargetView(blur) 未返回视图")?;
+            let mut srv = None;
+            self.device
+                .CreateShaderResourceView(&texture, None, Some(&mut srv))
+                .map_err(|error| format!("CreateShaderResourceView(blur): {error}"))?;
+            let srv = srv.ok_or("CreateShaderResourceView(blur) 未返回视图")?;
+            Ok(Surface {
+                texture,
+                rtv,
+                srv,
+                width,
+                height,
+            })
+        };
+
+        let half_width = (desc.Width / 2).max(1);
+        let half_height = (desc.Height / 2).max(1);
+        let soft_width = (desc.Width / 4).max(1);
+        let soft_height = (desc.Height / 4).max(1);
+        let frost_width = (desc.Width / 8).max(1);
+        let frost_height = (desc.Height / 8).max(1);
+        Ok(Backdrop {
+            capture,
+            capture_srv,
+            half: surface(half_width, half_height)?,
+            soft_a: surface(soft_width, soft_height)?,
+            soft_b: surface(soft_width, soft_height)?,
+            frost_a: surface(frost_width, frost_height)?,
+            frost_b: surface(frost_width, frost_height)?,
+            width: desc.Width,
+            height: desc.Height,
+            format,
+        })
+    }
+
+    unsafe fn prepare_backdrop(
         &mut self,
         backbuffer: &ID3D11Texture2D,
         width: u32,
         height: u32,
+        time: f64,
     ) -> Result<(), String> {
-        if self.backbuffer_size == (width, height) && self.backbuffer_srv.is_some() {
-            self.context
-                .CopyResource(self.backbuffer_copy.as_ref().unwrap(), backbuffer);
-            return Ok(());
-        }
         let mut desc = D3D11_TEXTURE2D_DESC::default();
         backbuffer.GetDesc(&mut desc);
-        desc.Usage = D3D11_USAGE_DEFAULT;
-        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE.0 as u32;
-        desc.CPUAccessFlags = 0;
-        desc.MiscFlags = 0;
-        let mut texture: Option<ID3D11Texture2D> = None;
-        self.device
-            .CreateTexture2D(&desc, None, Some(&mut texture))
-            .map_err(|error| format!("CreateTexture2D(blur): {error}"))?;
-        let texture = texture.ok_or("CreateTexture2D(blur) 未返回纹理")?;
-        self.context.CopyResource(&texture, backbuffer);
-        let mut srv = None;
-        self.device
-            .CreateShaderResourceView(&texture, None, Some(&mut srv))
-            .map_err(|error| format!("CreateShaderResourceView(blur): {error}"))?;
-        self.backbuffer_copy = Some(texture);
-        self.backbuffer_srv = srv;
-        self.backbuffer_size = (width, height);
+        let recreate = self
+            .backdrop
+            .as_ref()
+            .is_none_or(|backdrop| {
+                backdrop.width != width || backdrop.height != height || backdrop.format != desc.Format
+            });
+        if recreate {
+            self.backdrop = Some(self.create_backdrop(&desc)?);
+        }
+        let Some(backdrop) = self.backdrop.take() else {
+            return Ok(());
+        };
+        // 先解绑 RTV，避免从“仍作为渲染目标”的纹理复制。
+        self.context
+            .OMSetRenderTargets(None, None::<&ID3D11DepthStencilView>);
+        self.context.CopyResource(&backdrop.capture, backbuffer);
+
+        self.context.IASetInputLayout(&self.layout);
+        self.context
+            .IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        let stride = std::mem::size_of::<Vertex>() as u32;
+        self.context.IASetVertexBuffers(
+            0,
+            1,
+            Some(&Some(self.fullscreen_buffer.clone())),
+            Some(&stride),
+            Some(&0),
+        );
+        self.context
+            .IASetIndexBuffer(&self.index_buffer, DXGI_FORMAT_UNKNOWN, 0);
+        self.context.VSSetShader(&self.vs, None);
+        self.context
+            .VSSetConstantBuffers(0, Some(&[Some(self.constants.clone())]));
+        self.context
+            .PSSetSamplers(0, Some(&[Some(self.sampler.clone())]));
+        self.context.OMSetBlendState(None, None, 0xffff_ffff);
+        self.context.OMSetDepthStencilState(&self.depth, 0);
+        self.context.RSSetState(&self.raster);
+        self.upload_constants([1.0, 1.0, time as f32, 0.0])?;
+
+        // 原图 → 1/2 → 1/4 soft → 1/8 frost。
+        self.draw_quad(
+            &backdrop.half,
+            &self.ps_downsample,
+            &backdrop.capture_srv,
+            None,
+        )?;
+        self.draw_quad(
+            &backdrop.soft_a,
+            &self.ps_downsample,
+            &backdrop.half.srv,
+            None,
+        )?;
+        self.blur_surface(&backdrop.soft_a, &backdrop.soft_b, 1.0, 2)?;
+        self.draw_quad(
+            &backdrop.frost_a,
+            &self.ps_downsample,
+            &backdrop.soft_a.srv,
+            None,
+        )?;
+        self.blur_surface(&backdrop.frost_a, &backdrop.frost_b, 1.6, 3)?;
+        self.backdrop = Some(backdrop);
+        Ok(())
+    }
+
+    unsafe fn blur_surface(
+        &self,
+        a: &Surface,
+        b: &Surface,
+        spread: f32,
+        iterations: u32,
+    ) -> Result<(), String> {
+        for _ in 0..iterations {
+            self.draw_quad(
+                b,
+                &self.ps_blur,
+                &a.srv,
+                Some(([1.0, 0.0], [spread / a.width as f32, spread / a.height as f32])),
+            )?;
+            self.draw_quad(
+                a,
+                &self.ps_blur,
+                &b.srv,
+                Some(([0.0, 1.0], [spread / b.width as f32, spread / b.height as f32])),
+            )?;
+        }
+        Ok(())
+    }
+
+    unsafe fn draw_quad(
+        &self,
+        target: &Surface,
+        shader: &ID3D11PixelShader,
+        source: &ID3D11ShaderResourceView,
+        blur: Option<([f32; 2], [f32; 2])>,
+    ) -> Result<(), String> {
+        let render_targets = [Some(target.rtv.clone())];
+        self.context
+            .OMSetRenderTargets(Some(&render_targets), None::<&ID3D11DepthStencilView>);
+        let viewport = D3D11_VIEWPORT {
+            TopLeftX: 0.0,
+            TopLeftY: 0.0,
+            Width: target.width as f32,
+            Height: target.height as f32,
+            MinDepth: 0.0,
+            MaxDepth: 1.0,
+        };
+        self.context.RSSetViewports(Some(&[viewport]));
+        self.context.PSSetShader(shader, None);
+        self.context.PSSetShaderResources(0, Some(&[Some(source.clone())]));
+        if let Some((direction, texel)) = blur {
+            self.upload_blur([direction[0], direction[1], texel[0], texel[1]])?;
+            self.context
+                .PSSetConstantBuffers(1, Some(&[Some(self.blur_constants.clone())]));
+        }
+        self.context.DrawIndexed(6, 0, 0);
+        Ok(())
+    }
+
+    unsafe fn upload_constants(&self, data: [f32; 4]) -> Result<(), String> {
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        self.context
+            .Map(
+                &self.constants,
+                0,
+                D3D11_MAP_WRITE_DISCARD,
+                0,
+                Some(&mut mapped),
+            )
+            .map_err(|error| format!("Map constant buffer: {error}"))?;
+        std::ptr::copy_nonoverlapping(data.as_ptr() as *const u8, mapped.pData as *mut u8, 16);
+        self.context.Unmap(&self.constants, 0);
+        Ok(())
+    }
+
+    unsafe fn upload_blur(&self, data: [f32; 4]) -> Result<(), String> {
+        let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+        self.context
+            .Map(
+                &self.blur_constants,
+                0,
+                D3D11_MAP_WRITE_DISCARD,
+                0,
+                Some(&mut mapped),
+            )
+            .map_err(|error| format!("Map blur constant buffer: {error}"))?;
+        std::ptr::copy_nonoverlapping(data.as_ptr() as *const u8, mapped.pData as *mut u8, 16);
+        self.context.Unmap(&self.blur_constants, 0);
         Ok(())
     }
 }
 
+fn demo_clock() -> f64 {
+    use std::sync::OnceLock;
+    use std::time::Instant;
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_secs_f64()
+}
+
 fn build_list(core: &ModCore, width: f32, height: f32) -> DrawList {
     core.refresh();
-    let snapshot = core.snapshot();
-    let accent = snapshot
-        .as_ref()
-        .map(|snapshot| {
-            if snapshot.accent_rgb == 0 {
-                Color::rgba(92, 138, 255, 255)
-            } else {
-                Color::from(snapshot.accent_rgb)
-            }
-        })
-        .unwrap_or(Color::rgba(92, 138, 255, 255));
-
     let mut list = DrawList::new(Rect::new(0.0, 0.0, width, height));
-    let pill_width = (width * 0.36).clamp(300.0, 560.0);
-    let pill_height = 68.0;
-    let x = (width - pill_width) * 0.5;
-    let y = 24.0;
-    list.push_blur(PaintBlur {
-        rect: Rect::new(x - 10.0, y - 10.0, pill_width + 20.0, pill_height + 20.0),
-        radius: 26.0,
-        strength: 1.0,
-    });
-    list.push_rect(PaintRect::filled(
-        Rect::new(x, y, pill_width, pill_height),
-        26.0,
-        Color::rgba(18, 18, 24, 216),
-    ));
-    if core.cover().is_some() {
-        list.push_image(PaintImage {
-            rect: Rect::new(x + 10.0, y + 10.0, 48.0, 48.0),
-            uv: [0.0, 0.0, 1.0, 1.0],
-            radius: 12.0,
-            tint: Color::WHITE,
-            opacity: 1.0,
-            texture: 1,
-        });
-    }
-    list.push_rect(PaintRect::filled(
-        Rect::new(x + pill_width - 38.0, y + 20.0, 18.0, 18.0),
-        9.0,
-        accent,
-    ));
-    if let Some(snapshot) = snapshot {
-        if snapshot.duration_ms > 0 {
-            let progress =
-                (core.position_ms() as f32 / snapshot.duration_ms as f32).clamp(0.0, 1.0);
-            let bar = Rect::new(x + 70.0, y + pill_height - 18.0, pill_width - 118.0, 4.0);
-            list.push_rect(PaintRect::filled(bar, 2.0, Color::rgba(255, 255, 255, 34)));
-            list.push_rect(PaintRect::filled(
-                Rect::new(bar.x, bar.y, bar.w * progress, bar.h),
-                2.0,
-                accent,
-            ));
-        }
-    }
+    let snapshot = core.snapshot();
+    let data = crate::demo::DemoData {
+        accent_rgb: snapshot.as_ref().map(|item| item.accent_rgb).unwrap_or(0),
+        position_ms: core.position_ms(),
+        duration_ms: snapshot.as_ref().map(|item| item.duration_ms).unwrap_or(0),
+        has_cover: core.cover().is_some(),
+    };
+    crate::demo::build(data, &mut list, width, height);
     list
 }
 

@@ -263,8 +263,13 @@ mod tests {
 
     #[test]
     fn memory_vault_roundtrips_and_reports_non_persistent() {
-        let dir = std::env::temp_dir().join(format!("cgl-secrets-{}", uuid::Uuid::new_v4()));
-        let secrets = Secrets::open(&dir);
+        // 直接构造内存保险库：本用例验证的是 MemoryVault 本身，不能被 Windows
+        // 上可用的 DPAPI 持久保险库替换掉。
+        let secrets = Secrets {
+            vault: Box::new(MemoryVault::default()),
+            persistent: false,
+            notice: None,
+        };
         assert!(!secrets.is_persistent());
         assert!(secrets.get(ProviderId::Wy).is_none());
         secrets.set(ProviderId::Wy, "MUSIC_U=abc").unwrap();

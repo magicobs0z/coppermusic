@@ -11,6 +11,10 @@ mod d3d11;
 #[cfg(windows)]
 mod d3d12;
 #[cfg(windows)]
+mod demo;
+#[cfg(windows)]
+mod diag;
+#[cfg(windows)]
 mod hooks;
 
 #[cfg(windows)]
@@ -27,6 +31,51 @@ pub const ABI_VERSION: u32 = 1;
 pub static CORE: OnceLock<Arc<ModCore>> = OnceLock::new();
 #[cfg(windows)]
 pub static VISIBLE: AtomicBool = AtomicBool::new(true);
+/// 本 DLL 的模块句柄。游戏内 `current_exe()` 指向游戏本体，不能用来推导模块路径。
+#[cfg(windows)]
+pub(crate) static MODULE_HANDLE: std::sync::atomic::AtomicIsize =
+    std::sync::atomic::AtomicIsize::new(0);
+
+/// 本模组 DLL 的完整路径（用于解析模块数据目录与后端端点）。
+#[cfg(windows)]
+pub(crate) fn module_dll_path() -> Option<std::path::PathBuf> {
+    use windows::Win32::Foundation::HMODULE;
+    use windows::Win32::System::LibraryLoader::GetModuleFileNameW;
+    let handle = MODULE_HANDLE.load(std::sync::atomic::Ordering::Acquire);
+    if handle == 0 {
+        return None;
+    }
+    let mut buffer = vec![0u16; 32768];
+    let len = unsafe { GetModuleFileNameW(HMODULE(handle as *mut _), &mut buffer) } as usize;
+    if len == 0 {
+        return None;
+    }
+    Some(std::path::PathBuf::from(String::from_utf16_lossy(
+        &buffer[..len],
+    )))
+}
+
+/// 模块数据目录：`<data>/module_data/<id>`；同时可作为诊断开关的落点。
+#[cfg(windows)]
+pub(crate) fn module_data_dir() -> Option<std::path::PathBuf> {
+    let dll = module_dll_path()?;
+    let mods = dll.parent()?.parent()?;
+    let module = mods.parent()?;
+    let modules_root = module.parent()?;
+    let data_root = modules_root.parent()?;
+    if mods.file_name()? != "mods" || modules_root.file_name()? != "modules" {
+        return None;
+    }
+    Some(data_root.join("module_data").join(module.file_name()?))
+}
+
+/// 诊断开关：模块数据目录下存在同名文件时启用。
+#[cfg(windows)]
+pub(crate) fn has_marker(name: &str) -> bool {
+    module_data_dir()
+        .map(|dir| dir.join(name).exists())
+        .unwrap_or(false)
+}
 
 #[cfg(windows)]
 #[no_mangle]
@@ -41,6 +90,7 @@ pub extern "system" fn DllMain(
             use windows::Win32::Foundation::HMODULE;
             use windows::Win32::System::LibraryLoader::DisableThreadLibraryCalls;
             use windows::Win32::System::Threading::{CreateThread, THREAD_CREATION_FLAGS};
+            MODULE_HANDLE.store(module as isize, std::sync::atomic::Ordering::Release);
             let _ = DisableThreadLibraryCalls(HMODULE(module));
             let _ = CreateThread(
                 None,
@@ -88,3 +138,24 @@ pub extern "C" fn copper_mod_init() -> i32 {
 #[cfg(not(windows))]
 #[no_mangle]
 pub extern "C" fn copper_mod_shutdown() {}
+
+/// 独立液态玻璃验证程序使用的绘制列表（不依赖游戏进程）。
+#[cfg(windows)]
+#[doc(hidden)]
+pub fn glass_demo_list(width: f32, height: f32) -> copper_mod_render::DrawList {
+    let mut list =
+        copper_mod_render::DrawList::new(copper_mod_render::Rect::new(0.0, 0.0, width, height));
+    demo::build(demo::DemoData::default(), &mut list, width, height);
+    list
+}
+
+/// 独立验证程序的渲染入口，复用游戏内模组的 D3D11 玻璃管线。
+#[cfg(windows)]
+#[doc(hidden)]
+pub fn render_draw_list(
+    swapchain: &windows::Win32::Graphics::Dxgi::IDXGISwapChain,
+    list: &copper_mod_render::DrawList,
+    backdrop: bool,
+) {
+    d3d11::render_list(swapchain, list, backdrop);
+}

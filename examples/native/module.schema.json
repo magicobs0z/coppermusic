@@ -168,7 +168,8 @@
             "enum": [
               "filesystem:select",
               "browser:open",
-              "credentials:manage"
+              "credentials:manage",
+              "game:inject"
             ]
           }
         }

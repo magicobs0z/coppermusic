@@ -37,6 +37,9 @@ const manifestPath = manifestArg ? resolve(REPO_ROOT, manifestArg) : join(sample
 const sourceRoot = manifestArg ? dirname(manifestPath) : REPO_ROOT;
 const backendArgs = argv.flatMap((arg, index) => arg === "--backend" ? [argv[index + 1] ?? ""]
   : arg.startsWith("--backend=") ? [arg.slice("--backend=".length)] : []);
+// Bundled in-game mods: --mod <platform>=<dll path>, one per platform.
+const modArgs = argv.flatMap((arg, index) => arg === "--mod" ? [argv[index + 1] ?? ""]
+  : arg.startsWith("--mod=") ? [arg.slice("--mod=".length)] : []);
 const runtimeFlag = argv.some(arg => /^--runtime(?:=|$)/.test(arg));
 
 // ---------------------------------------------------------------- zip 写入
@@ -152,7 +155,7 @@ function crc32(buf) {
 // ---------------------------------------------------------------- 打包
 
 /** 递归收集待入包文件：返回 [{ zipPath, absPath }]。 */
-function collectEntries({ manifest, frontendDist, backends }) {
+function collectEntries({ manifest, frontendDist, backends, mods }) {
   const entries = [];
 
   // 1. 清单本体：与仓库根同名文件一致，随包分发。
@@ -189,6 +192,10 @@ function collectEntries({ manifest, frontendDist, backends }) {
   }
 
   for (const backend of backends) entries.push({ ...backend, required: true });
+  // v4 native modules may ship a self-contained in-game mod DLL. The host only
+  // loads it through the module's injection registration; it is never copied
+  // into a game instance by the packager.
+  for (const mod of mods) entries.push({ ...mod, required: true });
   return entries;
 }
 
@@ -277,6 +284,35 @@ function collectBackends(manifest) {
   });
 }
 
+/**
+ * Collect `--mod <platform>=<dll>` entries and map them to `mods/<platform>/<name>`.
+ * The platform must be declared by the manifest, mirroring backend entrypoints.
+ */
+function collectMods(manifest) {
+  if (!modArgs.length) return [];
+  if (!manifest.backend) fail("无原生后端的清单不接受 --mod");
+  const supplied = new Map();
+  for (const arg of modArgs) {
+    const match = /^([a-z][a-z0-9_-]*)=(.+)$/.exec(arg);
+    if (!match) fail("请为每个内置模组指定一次 --mod <平台>=<DLL 路径>");
+    const [, target, path] = match;
+    if (!(manifest.platforms ?? []).includes(target)) {
+      fail(`平台 "${target}" 不在 module.json 的 platforms 里`);
+    }
+    if (supplied.has(target)) fail(`平台 "${target}" 的 --mod 重复`);
+    const absPath = resolve(REPO_ROOT, path);
+    if (!existsSync(absPath) || !lstatSync(absPath).isFile()) {
+      fail(`未找到 ${target} 的内置模组 DLL：${displayPath(absPath)}`);
+    }
+    supplied.set(target, {
+      target,
+      zipPath: posix.join("mods", target, basename(absPath)),
+      absPath,
+    });
+  }
+  return [...supplied.values()];
+}
+
 async function main() {
   let manifest;
   try {
@@ -313,7 +349,8 @@ async function main() {
 
   const assetName = packageFileName(manifest, platform);
   const backends = collectBackends(manifest);
-  const entries = collectEntries({ manifest, frontendDist, backends });
+  const mods = collectMods(manifest);
+  const entries = collectEntries({ manifest, frontendDist, backends, mods });
   const problems = verifyEntries(entries, manifest);
   const binaries = new Map();
   if (problems.length === 0) for (const backend of backends) {

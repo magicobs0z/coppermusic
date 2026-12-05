@@ -97,7 +97,7 @@
       "cache.info",
       "cache.clear"
     ],
-    "capabilities": []
+    "capabilities": ["game:inject"]
   },
   "permissions": [],
   "icon": "assets/icon.svg",

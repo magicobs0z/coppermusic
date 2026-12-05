@@ -56,6 +56,9 @@ pub fn audio_path(
 }
 
 pub fn cover_path(root: &Path, key: &str, px: u32) -> PathBuf {
-    let key = key.strip_prefix("cover:").unwrap_or(key);
+    // Windows 文件名不允许 `:`；冒号会被解释为 NTFS 数据流，导致文件不出现在
+    // 目录枚举里（缓存统计为 0）且无法被常规读取。缓存键只用于本机落盘，统一
+    // 换成 `-` 不影响命中规则。
+    let key = key.strip_prefix("cover:").unwrap_or(key).replace(':', "-");
     root.join("covers").join(format!("{key}-{px}.bin"))
 }

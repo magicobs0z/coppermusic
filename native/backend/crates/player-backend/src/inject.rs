@@ -8,7 +8,6 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -32,7 +31,6 @@ pub struct HostInjector {
     io: HostIo,
     pending: Pending,
     status: Mutex<ModStatus>,
-    sequence: AtomicU64,
     dll: Option<PathBuf>,
 }
 
@@ -50,7 +48,6 @@ impl HostInjector {
                 platform: Some(platform),
                 last_error: None,
             }),
-            sequence: AtomicU64::new(0),
             dll,
         }
     }
@@ -70,7 +67,9 @@ impl HostInjector {
     }
 
     async fn call(&self, method: &str, params: Value) -> PlayerResult<Value> {
-        let id = format!("inject-{}", self.sequence.fetch_add(1, Ordering::Relaxed));
+        // The host validates HostRequest ids as UUIDs; a non-UUID id is treated
+        // as a protocol violation and terminates the session.
+        let id = uuid::Uuid::new_v4().to_string();
         let (sender, receiver) = tokio::sync::oneshot::channel();
         self.pending
             .lock()

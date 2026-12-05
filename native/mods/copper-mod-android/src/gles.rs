@@ -76,7 +76,7 @@ impl GlBackend {
         gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
         gl.buffer_data_size(glow::ARRAY_BUFFER, 0, glow::DYNAMIC_DRAW);
         let stride = std::mem::size_of::<Vertex>() as i32;
-        for (index, (size, offset)) in [(2, 0), (2, 8), (4, 16), (4, 32), (2, 48)]
+        for (index, (size, offset)) in [(2, 0), (2, 8), (4, 16), (4, 32), (2, 48), (4, 56)]
             .into_iter()
             .enumerate()
         {
@@ -385,7 +385,12 @@ pub fn build_list(core: &ModCore, width: f32, height: f32) -> DrawList {
     list.push_blur(PaintBlur {
         rect: Rect::new(x - 12.0, y - 12.0, pill_width + 24.0, pill_height + 24.0),
         radius: 28.0,
-        strength: 1.0,
+        frost: 1.0,
+        refraction: 0.0,
+        darken: 0.0,
+        tint: Color::TRANSPARENT,
+        opacity: 1.0,
+        highlight: 0.0,
     });
     list.push_rect(PaintRect::filled(
         Rect::new(x, y, pill_width, pill_height),
