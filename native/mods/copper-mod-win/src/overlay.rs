@@ -1,7 +1,8 @@
 //! 游戏内覆盖层场景：页面壳（亮色）+ 主页面（深色）+ 四个可拖动小组件。
 //!
-//! 所有视觉元素都通过标准组件库绘制，颜色与圆角来自模组内置令牌表：页面壳、
-//! 标题栏、标签页用浅色表，主页面与小组件用深色表。
+//! 所有视觉元素都通过标准组件库绘制，颜色与圆角来自模组内置令牌表：
+//! 页面壳为液态玻璃面板，标题栏、标签页、主页面与小组件统一走深色表，
+//! 玻璃负责模糊背景、加深与描边，内部层级只靠微色阶区分。
 //!
 //! 主页面打开时隐藏小组件、只显示主面板；切到「调整位置」标签后隐藏主面板，
 //! 页面壳收成顶部的紧凑条，小组件进入调整模式：可拖动，松手后按最近边吸附，
@@ -377,12 +378,13 @@ fn animated_shell(overlay: &mut Overlay, viewport: Rect) -> Rect {
 fn draw_shell<'a>(
     ctx: &mut UiCtx<'a>,
     rect: Rect,
-    light: &'a ThemeTokens,
+    _light: &'a ThemeTokens,
     dark: &'a ThemeTokens,
     mode: Mode,
     tab: &mut usize,
 ) -> Mode {
-    ctx.set_tokens(light);
+    // 玻璃质感：页面壳改用液态玻璃面板，令牌统一走深色表。
+    ctx.set_tokens(dark);
     ctx.set_opacity(1.0);
     let tokens = *ctx.tokens;
     let main_alpha = ctx.anim.appear(
@@ -394,7 +396,7 @@ fn draw_shell<'a>(
     let mut changed = false;
     // 整个壳都吃掉点击，避免点面板时游戏也收到点击；标签项后登记，优先级更高。
     ctx.input.add_region(ID_SHELL, rect);
-    shell::page_shell(ctx, rect, |ctx, content| {
+    shell::glass_panel(ctx, rect, 0.94, |ctx, content| {
         let title_rect = Rect::new(content.x, content.y, content.w, tokens.control.h_lg);
         let note = if mode == Mode::Main { "游戏内遥控" } else { "" };
         shell::title_bar(ctx, title_rect, "铜傀儡播放器", note);
@@ -415,11 +417,9 @@ fn draw_shell<'a>(
                 (content.bottom() - rail_rect.y).max(0.0),
             );
             if main_rect.w > 0.0 && main_rect.h > 0.0 {
-                ctx.set_tokens(dark);
                 ctx.set_opacity(main_alpha);
                 // 主页面内部内容待接入。
                 shell::main_page(ctx, main_rect, |_, _| {});
-                ctx.set_tokens(light);
                 ctx.set_opacity(1.0);
             }
         }
