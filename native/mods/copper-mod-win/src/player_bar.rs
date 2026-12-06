@@ -70,12 +70,13 @@ impl BarAnchors {
     }
 }
 
-/// 播放栏高度：上下留白 + 控件行 + 间距 + 进度条行。
+/// 播放栏面板高度：面板内缩 × 2 + 控件行 + 间距 + 进度条行。
 pub fn bar_height(tokens: &copper_mod_render::theme::ThemeTokens) -> f32 {
-    tokens.space.s3 * 2.0
+    tokens.space.s4 * 2.0
         + tokens.control.h_lg
         + tokens.space.s2
-        + tokens.space.s3
+        + tokens.font.sm
+        + tokens.space.s1
 }
 
 /// 画播放栏；`rect` 是玻璃面板的内容区。
@@ -153,7 +154,9 @@ pub fn draw(
     let text_w = (x - gap - text_x).max(0.0);
     if text_w >= tokens.space.s6 {
         let title_h = tokens.font.md + tokens.space.s1;
-        let title_rect = Rect::new(text_x, row.y + (big - title_h - tokens.font.xs) * 0.5, text_w, title_h);
+        let artist_h = tokens.font.sm;
+        let block_y = row.y + (big - title_h - artist_h) * 0.5;
+        let title_rect = Rect::new(text_x, block_y, text_w, title_h);
         ctx.text_left(
             data.title_or_placeholder(),
             title_rect,
@@ -161,11 +164,11 @@ pub fn draw(
             tokens.text,
             Some(text_w),
         );
-        let artist_rect = Rect::new(text_x, title_rect.bottom(), text_w, tokens.font.xs);
+        let artist_rect = Rect::new(text_x, title_rect.bottom(), text_w, artist_h);
         ctx.text_left(
             data.artists_or_placeholder(),
             artist_rect,
-            tokens.font.xs,
+            tokens.font.sm,
             tokens.text_secondary,
             Some(text_w),
         );
@@ -358,11 +361,13 @@ fn draw_seek(
     }
     let tokens = *ctx.tokens;
     let label_w = tokens.space.s6;
+    // 可拖动的热区是整行，轨道本身只占中间一条，视觉上更细。
+    let track_h = tokens.space.s2;
     let bar = Rect::new(
         rect.x + label_w,
-        rect.y,
+        rect.y + (rect.h - track_h) * 0.5,
         (rect.w - label_w * 2.0).max(0.0),
-        rect.h,
+        track_h,
     );
     if bar.w <= 0.0 {
         return;

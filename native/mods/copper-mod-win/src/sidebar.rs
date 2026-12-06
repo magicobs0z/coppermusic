@@ -129,18 +129,21 @@ pub fn draw(
     }
     ctx.text_left(
         i18n::t("myPlaylists"),
-        Rect::new(rect.x + tokens.space.s2, top, rect.w, label_h),
+        Rect::new(rect.x + tokens.space.s3, top, rect.w, label_h),
         tokens.font.xs,
         tokens.text_disabled,
         Some(rect.w),
     );
     top += label_h + tokens.space.s1;
 
+    let row_h = tokens.control.h;
+    let rows = playlists.len();
+    // 列表高度取整行：底部账号入口上方不会出现被切掉一半的行。
     let body = Rect::new(
         rect.x,
         top,
         rect.w,
-        (account.y - tokens.space.s2 - top).max(0.0),
+        ((account.y - tokens.space.s2 - top) / row_h).floor().max(0.0) * row_h,
     );
     if body.h <= 0.0 {
         draw_account(ctx, account, account_label, account_logged, &mut hit);
@@ -181,7 +184,6 @@ pub fn draw(
         return hit;
     }
 
-    let row_h = tokens.control.h;
     let rows = playlists.len();
     let mut scroll_state = std::mem::take(&mut state.playlists_scroll);
     scroll::scroll_view(

@@ -81,7 +81,7 @@ pub fn draw(
 
     ctx.input.add_region(ID_PANEL, rect);
     // 弹层浮在内容区之上：要有投影与描边，并压暗背景保证白字可读。
-    let style = tokens.glass_sidebar;
+    let style = tokens.glass_popover;
     shell::glass(ctx, rect, style, 1.0, |ctx, content| {
         let tokens = *ctx.tokens;
         let head = Rect::new(content.x, content.y, content.w, head_h);

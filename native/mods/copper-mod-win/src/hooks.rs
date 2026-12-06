@@ -39,10 +39,6 @@ extern "system" {
         handler: Option<unsafe extern "system" fn(*mut ExceptionPointers) -> i32>,
     ) -> *mut std::ffi::c_void;
 }
-use windows::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, HOT_KEY_MODIFIERS};
-use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, GetMessageW, TranslateMessage, MSG, WM_HOTKEY,
-};
 
 type PresentFn = unsafe extern "system" fn(*mut std::ffi::c_void, u32, u32) -> i32;
 type Present1Fn = unsafe extern "system" fn(
@@ -605,26 +601,7 @@ unsafe extern "system" fn resize_detour(
 }
 
 pub fn install_hotkey() {
-    std::thread::Builder::new()
-        .name("copper-mod-hotkey".into())
-        .spawn(|| unsafe {
-            if RegisterHotKey(None, 1, HOT_KEY_MODIFIERS(0), 'M' as u32).is_err() {
-                diag::log("M 热键注册失败");
-                return;
-            }
-            let mut message = MSG::default();
-            while GetMessageW(&mut message, None, 0, 0).0 > 0 {
-                if message.message == WM_HOTKEY {
-                    let visible = VISIBLE.load(Ordering::Relaxed);
-                    VISIBLE.store(!visible, Ordering::Relaxed);
-                    // 隐藏时立刻放行输入，不等下一帧 Present（游戏暂停时 Present 可能不再调用）。
-                    if visible {
-                        crate::input::reset();
-                    }
-                }
-                let _ = TranslateMessage(&message);
-                let _ = DispatchMessageW(&message);
-            }
-        })
-        .ok();
+    // 快捷键已经改到低层键盘钩子里判定（见 `hotkey` 模块）：不占用系统热键表，
+    // 设置页改键后立即生效。这里只保留入口，供引导线程按诊断开关跳过钩子时使用。
+    crate::hotkey::load();
 }

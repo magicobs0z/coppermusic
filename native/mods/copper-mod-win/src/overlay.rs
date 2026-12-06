@@ -1,14 +1,15 @@
-//! 游戏内覆盖层场景装配：页面壳（浅色玻璃）+ 侧栏 / 内容区 / 播放栏（深色玻璃）
-//! + 弹层 + Toast，以及「调整位置」模式下的四个可拖动小组件。
+//! 游戏内覆盖层场景装配：页面壳（深色玻璃）+ 侧栏（直接压在壳上，没有卡片）/
+//! 内容区 / 播放栏（壳内玻璃）+ 弹层 + Toast，以及关闭主界面后的小组件。
 //!
 //! 材质分档（参数全部来自内置令牌表）：
-//! - 页面壳外层与「歌曲信息」「歌曲进度」小组件用浅色玻璃：高斯模糊 + 白纱，不叠黑；
-//! - 侧栏、内容区、播放栏用深色玻璃：高斯模糊 + 轻度加深；
-//! - 歌词与频谱条没有卡片，内容直接压在游戏画面上，只靠大面积浅阴影区分。
+//! - 页面壳外层用窗口玻璃：压暗背景 + 大圆角 + 投影，壳上所有文字都是浅色；
+//! - 内容区与播放栏用壳内面板玻璃：比壳亮一档，不投影；
+//! - 「歌曲信息」「歌曲进度」小组件用浅色玻璃；歌词与频谱条没有卡片，只靠大面积浅阴影区分。
 //!
-//! 主页面打开时隐藏小组件；切到「调整位置」后隐藏主面板，页面壳收成顶部的
-//! 紧凑条，小组件进入调整模式：可拖动，松手后按最近边吸附，位置持久化到
-//! `ui-layout.json`。
+//! 三种模式：
+//! - 主页面：壳占视口九成，小组件隐藏；
+//! - 调整位置：壳收成顶部的紧凑条，小组件可拖动，松手后按最近边吸附并持久化；
+//! - 正常游戏：壳完全隐藏，小组件只显示不响应任何输入（快捷键或关闭按钮进入）。
 //!
 //! 所有播放控制都在底部常驻播放栏；队列、加入歌单、音质、输出设备是弹层。
 //! 渲染线程只读状态：播放数据来自共享内存快照，目录 / 资料库来自异步 RPC 缓存，
@@ -48,7 +49,7 @@ const MARGIN: f32 = 24.0;
 /// 页面壳占游戏窗口的比例。
 const SHELL_RATIO: f32 = 0.9;
 /// 侧栏宽度（布局尺寸，不随主题变化）。
-const RAIL_WIDTH: f32 = 176.0;
+const RAIL_WIDTH: f32 = 208.0;
 const SPECTRUM_BARS: usize = 24;
 const LAYOUT_FILE: &str = "ui-layout.json";
 /// 侧栏里「调整位置」是最后一项。
@@ -57,6 +58,7 @@ const NAV_ADJUST: usize = 4;
 const ID_SHELL: WidgetId = WidgetId::new(2);
 const ID_MAIN_PAGE: WidgetId = WidgetId::new(3);
 const ID_TOAST: WidgetId = WidgetId::new(4);
+const ID_CLOSE: WidgetId = WidgetId::new(5);
 const ID_TRACK: WidgetId = WidgetId::new(10);
 const ID_SPECTRUM: WidgetId = WidgetId::new(11);
 const ID_LYRIC: WidgetId = WidgetId::new(12);
@@ -71,6 +73,8 @@ enum Mode {
     Main,
     /// 调整位置：隐藏主面板，小组件可拖动。
     Adjust,
+    /// 正常游戏：主面板与壳都隐藏，小组件只显示、不响应输入。
+    Game,
 }
 
 /// 一个可调整位置的小组件。
@@ -179,13 +183,15 @@ impl Default for Pages {
 
 /// 覆盖层跨帧状态。
 struct Overlay {
-    light: ThemeTokens,
     dark: ThemeTokens,
     anim: Animator,
     input: InputState,
+    /// 上一帧的模式（当前模式每帧由「主界面开关 + 是否在调整位置」推出）。
     mode: Mode,
     /// 侧栏当前导航项。
     nav: usize,
+    /// 是否处在「调整位置」模式（由侧栏最后一项切换）。
+    adjusting: bool,
     pages: Pages,
     widgets: [Widget; 4],
     lyrics: Lyrics,
@@ -219,12 +225,12 @@ fn state() -> &'static Mutex<Overlay> {
             }
         }
         Mutex::new(Overlay {
-            light: ThemeTokens::light(),
             dark: ThemeTokens::dark(),
             anim: Animator::new(),
             input: InputState::new(),
             mode: Mode::Main,
             nav: 0,
+            adjusting: false,
             pages: Pages::default(),
             widgets,
             lyrics: Lyrics::default(),
@@ -337,10 +343,10 @@ fn build_with(
 
     if let Some(scene) = forced {
         overlay.nav = scene.page.min(sidebar::nav_items().len() - 1);
-        overlay.mode = if scene.adjust { Mode::Adjust } else { Mode::Main };
+        overlay.adjusting = scene.adjust;
         overlay.popover = if scene.adjust { None } else { scene.popover };
         if let Some(detail) = scene.detail {
-            overlay.mode = Mode::Main;
+            overlay.adjusting = false;
             overlay.pages.back.clear();
             match detail {
                 DemoPage::Search => {
@@ -405,12 +411,28 @@ fn build_with(
         overlay.popovers.reset_drag();
     }
 
-    let mode = overlay.mode;
+    // 模式由「主界面开关 + 是否在调整位置」推出：快捷键与关闭按钮都只写开关。
+    let open = crate::hotkey::main_open();
+    let mode = if !open {
+        Mode::Game
+    } else if overlay.adjusting {
+        Mode::Adjust
+    } else {
+        Mode::Main
+    };
+    if mode == Mode::Game && overlay.mode != Mode::Game {
+        // 刚关掉主界面：丢掉焦点、弹层与拖动状态，钩子也立刻放行。
+        overlay.popover = None;
+        overlay.popovers.reset_drag();
+        overlay.input.set_focus(None);
+        crate::input::reset();
+    }
+    overlay.mode = mode;
     let adjusting = mode == Mode::Adjust;
     let shell = animated_shell(overlay, viewport);
     let over_shell = shell.contains(pointer.x, pointer.y);
 
-    // 小组件：调整模式下可拖动；主页面打开时隐藏。
+    // 小组件：调整模式下可拖动；正常游戏模式下只显示，不登记命中区域。
     let mut rects = [Rect::new(0.0, 0.0, 0.0, 0.0); 4];
     if adjusting {
         let mut grabbed = false;
@@ -434,6 +456,10 @@ fn build_with(
             }
             rects[index] = rect;
         }
+    } else {
+        for (index, widget) in overlay.widgets.iter().enumerate() {
+            rects[index] = widget.anchor.resolve(viewport, widget.size, MARGIN);
+        }
     }
 
     // 弹层需要的数据在画之前请求：命中缓存不会重复发。
@@ -444,7 +470,7 @@ fn build_with(
         overlay.rpc.request_provider_playlists(core);
     }
 
-    let mut next_mode = mode;
+    let mut next_adjusting = overlay.adjusting;
     let mut next_popover = overlay.popover;
     let mut popover_rect = Rect::new(0.0, 0.0, 0.0, 0.0);
     let mut popover_anchor = Rect::new(0.0, 0.0, 0.0, 0.0);
@@ -462,7 +488,6 @@ fn build_with(
             popovers,
             intent,
             toast,
-            light,
             dark,
             nav,
             pages,
@@ -481,21 +506,24 @@ fn build_with(
                 keys: &keys,
                 opacity: 1.0,
             };
+            // 小组件：主页面打开时隐藏；调整位置与正常游戏模式下都显示。
+            let widget_target = if mode == Mode::Main { 0.0 } else { 1.0 };
             for (index, widget) in widgets.iter().enumerate() {
-                let target = if adjusting { 1.0 } else { 0.0 };
                 let alpha = ctx
                     .anim
-                    .appear(widget.id.anim(1), 0.0, target, SpringPreset::GENTLE);
+                    .appear(widget.id.anim(1), 0.0, widget_target, SpringPreset::GENTLE);
                 if alpha <= 0.01 {
                     continue;
                 }
                 ctx.set_opacity(alpha);
                 let rect = rects[index];
-                ctx.input.add_region(widget.id, rect);
-                let hovered = !over_shell && rect.contains(pointer.x, pointer.y);
+                // 只有调整位置模式才登记命中区域：正常游戏模式下小组件不响应触控。
+                if adjusting {
+                    ctx.input.add_region(widget.id, rect);
+                }
+                let hovered = adjusting && !over_shell && rect.contains(pointer.x, pointer.y);
                 draw_widget(
                     &mut ctx,
-                    light,
                     dark,
                     index,
                     rect,
@@ -507,31 +535,49 @@ fn build_with(
                 );
             }
             ctx.set_opacity(1.0);
-            let (changed, anchors) = draw_shell(
-                &mut ctx,
-                shell,
-                light,
-                dark,
-                mode,
-                core,
-                &data,
-                lyrics,
-                covers,
-                rpc,
-                queue,
-                bar,
-                popovers,
-                intent,
-                nav,
-                pages,
-                active_popover,
+
+            // 页面壳：正常游戏模式下整块淡出，淡完就不再画（也不登记命中区域）。
+            let shell_alpha = ctx.anim.appear(
+                ID_SHELL.anim(5),
+                1.0,
+                if mode == Mode::Game { 0.0 } else { 1.0 },
+                SpringPreset::GENTLE,
             );
+            let mut anchors = BarAnchors::default();
+            let mut changed = false;
+            let mut closed = false;
+            if shell_alpha > 0.01 {
+                ctx.set_opacity(shell_alpha);
+                let result = draw_shell(
+                    &mut ctx,
+                    shell,
+                    mode,
+                    core,
+                    &data,
+                    lyrics,
+                    covers,
+                    rpc,
+                    queue,
+                    bar,
+                    popovers,
+                    intent,
+                    nav,
+                    pages,
+                    active_popover,
+                );
+                changed = result.changed;
+                closed = result.closed;
+                anchors = result.anchors;
+                ctx.set_opacity(1.0);
+            }
             if changed {
-                next_mode = if *nav == NAV_ADJUST {
-                    Mode::Adjust
-                } else {
-                    Mode::Main
-                };
+                next_adjusting = *nav == NAV_ADJUST;
+            }
+            if closed {
+                crate::hotkey::set_main_open(false);
+                next_adjusting = false;
+                next_popover = None;
+                popovers.reset_drag();
             }
 
             // 弹层按钮的开关意图：同一个按钮再点一次关闭。
@@ -547,8 +593,6 @@ fn build_with(
             }
             if let Some(kind) = next_popover {
                 popover_anchor = anchors.of(kind);
-                // 弹层压在深色内容区上：切到深色令牌，否则文字是浅色表里的深灰。
-                ctx.set_tokens(dark);
                 popover_rect = popovers::draw(
                     &mut ctx,
                     kind,
@@ -560,7 +604,6 @@ fn build_with(
                     queue,
                     intent,
                 );
-                ctx.set_tokens(light);
             }
 
             if let Some(item) = toast.as_ref() {
@@ -584,16 +627,19 @@ fn build_with(
     if overlay.pages.page != Page::Login && overlay.pages.login.provider.is_some() {
         overlay.pages.login.cancel(core);
     }
-    overlay.mode = next_mode;
+    overlay.adjusting = next_adjusting;
     overlay.popover = next_popover;
     overlay.popover_rect = popover_rect;
     overlay.popover_anchor = popover_anchor;
 
-    let over_ui = overlay.input.pointer_over_ui(pointer)
-        || overlay.widgets.iter().any(|widget| widget.drag.active);
+    // 正常游戏模式下不吞任何输入：指针覆盖与键盘焦点都按「没有」上报。
+    let interactive = mode != Mode::Game;
+    let over_ui = interactive
+        && (overlay.input.pointer_over_ui(pointer)
+            || overlay.widgets.iter().any(|widget| widget.drag.active));
     crate::input::set_pointer_over_ui(over_ui);
     // 有输入框持有焦点时才让键盘钩子吞按键，否则游戏照常收到按键。
-    crate::input::set_text_focus(overlay.input.focus().is_some());
+    crate::input::set_text_focus(interactive && overlay.input.focus().is_some());
     overlay.input.end_frame(pointer);
     crate::input::clear_edges();
 
@@ -657,7 +703,7 @@ fn apply_nav(pages: &mut Pages, rpc: &mut RpcView, popover: &mut Option<Popover>
     }
 }
 
-/// 页面壳目标矩形：主页面模式占视口九成并居中，调整模式收成顶部的紧凑条。
+/// 页面壳目标矩形：主页面模式占视口九成并居中，其余模式收成顶部的紧凑条。
 fn shell_target(viewport: Rect, mode: Mode, tokens: &ThemeTokens) -> Rect {
     match mode {
         Mode::Main => {
@@ -670,10 +716,10 @@ fn shell_target(viewport: Rect, mode: Mode, tokens: &ThemeTokens) -> Rect {
                 h,
             )
         }
-        Mode::Adjust => {
-            let w = tokens.space.s4 * 2.0 + RAIL_WIDTH;
-            let h = tokens.space.s4 * 2.0
-                + tokens.control.h_sm
+        Mode::Adjust | Mode::Game => {
+            let w = tokens.space.s5 * 2.0 + RAIL_WIDTH;
+            let h = tokens.space.s5 * 2.0
+                + tokens.control.h
                 + tokens.space.s3
                 + sidebar::nav_height(tokens);
             Rect::new(viewport.x + (viewport.w - w) * 0.5, viewport.y + MARGIN, w, h)
@@ -683,7 +729,7 @@ fn shell_target(viewport: Rect, mode: Mode, tokens: &ThemeTokens) -> Rect {
 
 /// 页面壳矩形：四条边各一条弹簧，模式切换时整体形变。
 fn animated_shell(overlay: &mut Overlay, viewport: Rect) -> Rect {
-    let target = shell_target(viewport, overlay.mode, &overlay.light);
+    let target = shell_target(viewport, overlay.mode, &overlay.dark);
     let mut value = [0.0f32; 4];
     for (slot, target_value) in [target.x, target.y, target.w, target.h].into_iter().enumerate() {
         let id = ID_SHELL.anim(slot as u64);
@@ -693,15 +739,22 @@ fn animated_shell(overlay: &mut Overlay, viewport: Rect) -> Rect {
     Rect::new(value[0], value[1], value[2], value[3])
 }
 
-/// 页面壳：外层浅色玻璃 + 顶部紧凑条 + 侧栏 / 内容区 / 播放栏三块深色玻璃。
-///
-/// 返回（导航项是否变化，各弹层按钮的矩形）。
+/// 一帧里页面壳产生的结果。
+#[derive(Debug, Default)]
+struct ShellResult {
+    /// 侧栏导航项变了。
+    changed: bool,
+    /// 点了右上角的关闭按钮。
+    closed: bool,
+    /// 各弹层按钮的矩形（当帧）。
+    anchors: BarAnchors,
+}
+
+/// 页面壳：外层窗口玻璃 + 顶部紧凑条 + 侧栏（直接压在壳上）+ 内容区 / 播放栏两块面板。
 #[allow(clippy::too_many_arguments)]
 fn draw_shell<'a>(
     ctx: &mut UiCtx<'a>,
     rect: Rect,
-    light: &'a ThemeTokens,
-    dark: &'a ThemeTokens,
     mode: Mode,
     core: Option<&ModCore>,
     data: &Data,
@@ -715,67 +768,67 @@ fn draw_shell<'a>(
     nav: &mut usize,
     pages: &mut Pages,
     active_popover: Option<Popover>,
-) -> (bool, BarAnchors) {
-    ctx.set_tokens(light);
-    ctx.set_opacity(1.0);
+) -> ShellResult {
     let tokens = *ctx.tokens;
+    let mut result = ShellResult::default();
     let main_alpha = ctx.anim.appear(
         ID_MAIN_PAGE.anim(1),
         1.0,
         if mode == Mode::Main { 1.0 } else { 0.0 },
         SpringPreset::GENTLE,
     );
-    let mut changed = false;
-    let mut anchors = BarAnchors::default();
+    let _ = (queue, popovers);
     // 整个壳都吃掉点击，避免点面板时游戏也收到点击；子控件后登记，优先级更高。
     ctx.input.add_region(ID_SHELL, rect);
-    let outer = tokens.glass_window;
-    let _ = (queue, popovers);
-    shell::glass(ctx, rect, outer, 0.96, |ctx, content| {
-        let tokens = *ctx.tokens;
-        let top = Rect::new(content.x, content.y, content.w, tokens.control.h_sm);
-        draw_topbar(ctx, top, mode, data);
+    shell::glass_padded(
+        ctx,
+        rect,
+        tokens.glass_window,
+        0.96,
+        tokens.space.s5,
+        |ctx, content| {
+            let tokens = *ctx.tokens;
+            let top = Rect::new(content.x, content.y, content.w, tokens.control.h);
+            result.closed = draw_topbar(ctx, top, mode, data);
 
-        if main_alpha <= 0.01 {
-            // 调整位置模式：紧凑条里直接放导航项。
-            let rail = Rect::new(
-                content.x,
-                top.bottom() + tokens.space.s3,
-                RAIL_WIDTH.min(content.w),
-                sidebar::nav_height(&tokens),
-            );
-            let mut selected = *nav;
-            if controls::tab_rail(ctx, WidgetId::new(700), rail, &sidebar::nav_items(), &mut selected)
-            {
-                *nav = selected;
-                changed = true;
+            if main_alpha <= 0.01 {
+                // 调整位置模式：紧凑条里直接放导航项。
+                let rail = Rect::new(
+                    content.x,
+                    top.bottom() + tokens.space.s3,
+                    RAIL_WIDTH.min(content.w),
+                    sidebar::nav_height(&tokens),
+                );
+                let mut selected = *nav;
+                if controls::tab_rail(
+                    ctx,
+                    WidgetId::new(700),
+                    rail,
+                    &sidebar::nav_items(),
+                    &mut selected,
+                ) {
+                    *nav = selected;
+                    result.changed = true;
+                }
+                return;
             }
-            return;
-        }
 
-        ctx.set_tokens(dark);
-        ctx.set_opacity(main_alpha);
-        let bar_h = player_bar::bar_height(ctx.tokens);
-        let sidebar_rect = Rect::new(
-            content.x,
-            top.bottom() + tokens.space.s3,
-            RAIL_WIDTH.min(content.w),
-            (content.bottom() - top.bottom() - tokens.space.s3).max(0.0),
-        );
-        let main_x = sidebar_rect.right() + tokens.space.s3;
-        let main_w = (content.right() - main_x).max(0.0);
-        let main_h = (sidebar_rect.h - bar_h - tokens.space.s3).max(0.0);
-        let page_rect = Rect::new(main_x, sidebar_rect.y, main_w, main_h);
-        let bar_rect = Rect::new(
-            main_x,
-            page_rect.bottom() + tokens.space.s3,
-            main_w,
-            bar_h,
-        );
+            ctx.set_opacity(ctx.opacity * main_alpha);
+            let bar_h = player_bar::bar_height(&tokens);
+            let body_y = top.bottom() + tokens.space.s4;
+            let body_h = (content.bottom() - body_y - tokens.space.s4 - bar_h).max(0.0);
+            let sidebar_rect = Rect::new(content.x, body_y, RAIL_WIDTH.min(content.w), body_h);
+            let main_x = sidebar_rect.right() + tokens.space.s4;
+            let main_w = (content.right() - main_x).max(0.0);
+            let page_rect = Rect::new(main_x, body_y, main_w, body_h);
+            let bar_rect = Rect::new(
+                content.x,
+                body_y + body_h + tokens.space.s4,
+                content.w,
+                bar_h,
+            );
 
-        let style = ctx.tokens.glass_sidebar;
-        if sidebar_rect.w > 0.0 && sidebar_rect.h > 0.0 {
-            shell::glass_inset(ctx, sidebar_rect, style, 1.0, |ctx, inner| {
+            if sidebar_rect.w > 0.0 && sidebar_rect.h > 0.0 {
                 let account = pages
                     .login
                     .status
@@ -792,7 +845,7 @@ fn draw_shell<'a>(
                     .unwrap_or_else(|| i18n::t("loggedOut").to_owned());
                 let hit = sidebar::draw(
                     ctx,
-                    inner,
+                    sidebar_rect,
                     &mut pages.sidebar,
                     &mut pages.search,
                     nav,
@@ -803,7 +856,7 @@ fn draw_shell<'a>(
                     account.is_some(),
                 );
                 if let Some(index) = hit.nav {
-                    changed = true;
+                    result.changed = true;
                     pages.nav.page = Some(nav_page(index));
                 }
                 if hit.account {
@@ -826,31 +879,30 @@ fn draw_shell<'a>(
                         pages.search.input.insert(&text);
                     }
                 }
-            });
-        }
-        if page_rect.w > 0.0 && page_rect.h > 0.0 {
-            shell::glass_inset(ctx, page_rect, style, 1.0, |ctx, inner| {
-                draw_page(ctx, inner, core, data, lyrics, covers, rpc, intent, pages);
-            });
-        }
-        if bar_rect.w > 0.0 && bar_rect.h > 0.0 {
-            shell::glass(ctx, bar_rect, style, 1.0, |ctx, inner| {
-                anchors = player_bar::draw(
-                    ctx,
-                    inner,
-                    bar,
-                    data,
-                    rpc,
-                    intent,
-                    active_popover,
-                    covers,
-                );
-            });
-        }
-        ctx.set_opacity(1.0);
-        ctx.set_tokens(light);
-    });
-    (changed, anchors)
+            }
+            let style = ctx.tokens.glass_sidebar;
+            if page_rect.w > 0.0 && page_rect.h > 0.0 {
+                shell::glass_inset(ctx, page_rect, style, 1.0, |ctx, inner| {
+                    draw_page(ctx, inner, core, data, lyrics, covers, rpc, intent, pages);
+                });
+            }
+            if bar_rect.w > 0.0 && bar_rect.h > 0.0 {
+                shell::glass(ctx, bar_rect, style, 1.0, |ctx, inner| {
+                    result.anchors = player_bar::draw(
+                        ctx,
+                        inner,
+                        bar,
+                        data,
+                        rpc,
+                        intent,
+                        active_popover,
+                        covers,
+                    );
+                });
+            }
+        },
+    );
+    result
 }
 
 /// 侧栏导航项对应的页面；最后一项是「调整位置」（只切模式，不换页面）。
@@ -949,9 +1001,9 @@ fn draw_page(
 }
 
 /// 顶部紧凑条：应用图标 + 名称 + 右侧状态文字。不加卡片，占用面积保持最小。
-fn draw_topbar(ctx: &mut UiCtx, rect: Rect, mode: Mode, data: &Data) {
+fn draw_topbar(ctx: &mut UiCtx, rect: Rect, mode: Mode, data: &Data) -> bool {
     let tokens = *ctx.tokens;
-    let icon_size = tokens.font.lg;
+    let icon_size = tokens.font.xl;
     let icon_rect = Rect::new(
         rect.x,
         rect.y + (rect.h - icon_size) * 0.5,
@@ -959,35 +1011,53 @@ fn draw_topbar(ctx: &mut UiCtx, rect: Rect, mode: Mode, data: &Data) {
         icon_size,
     );
     ctx.icon(Icon::Music, icon_rect, tokens.accent);
-    let title_rect = Rect::new(
-        icon_rect.right() + tokens.space.s2,
+    // 关闭按钮固定在右上角：点击后进入正常游戏模式。
+    let close_rect = Rect::new(
+        rect.right() - tokens.control.h,
         rect.y,
-        (rect.w - icon_size - tokens.space.s2).max(0.0),
+        tokens.control.h,
         rect.h,
     );
+    let closed = controls::icon_button(
+        ctx,
+        ID_CLOSE,
+        close_rect,
+        Icon::X,
+        controls::ButtonKind::Ghost,
+        false,
+    );
+    let text_w = (close_rect.x - tokens.space.s3 - icon_rect.right() - tokens.space.s3).max(0.0);
+    let title_rect = Rect::new(
+        icon_rect.right() + tokens.space.s3,
+        rect.y,
+        text_w,
+        rect.h,
+    );
+    // 紧凑条（调整位置模式）放不下标题，只留图标与关闭按钮。
+    if mode != Mode::Main {
+        return closed;
+    }
     ctx.text_left(
         i18n::t("title"),
         title_rect,
-        tokens.font.md,
+        tokens.font.lg,
         tokens.text,
         Some(title_rect.w),
     );
-    // 紧凑条（调整位置模式）宽度放不下状态文字，只在主页面模式画右侧说明。
-    if mode == Mode::Main {
-        ctx.text_right(
-            data.status_text(),
-            rect,
-            tokens.font.xs,
-            tokens.text_secondary,
-        );
-    }
+    let status_rect = Rect::new(title_rect.x + text_w * 0.5, rect.y, text_w * 0.5, rect.h);
+    ctx.text_right(
+        data.status_text(),
+        status_rect,
+        tokens.font.sm,
+        tokens.text_secondary,
+    );
+    closed
 }
 
 /// 小组件：歌词与频谱条没有卡片，只有大面积浅阴影；歌曲信息与进度用浅色玻璃。
 #[allow(clippy::too_many_arguments)]
 fn draw_widget<'a>(
     ctx: &mut UiCtx<'a>,
-    light: &'a ThemeTokens,
     dark: &'a ThemeTokens,
     index: usize,
     rect: Rect,
@@ -999,7 +1069,7 @@ fn draw_widget<'a>(
 ) {
     match index {
         0 => {
-            ctx.set_tokens(light);
+            ctx.set_tokens(dark);
             draw_track(ctx, rect, data, rpc, covers);
         }
         1 => {
@@ -1011,17 +1081,17 @@ fn draw_widget<'a>(
             draw_lyric(ctx, rect, data, lyrics);
         }
         _ => {
-            ctx.set_tokens(light);
+            ctx.set_tokens(dark);
             draw_progress(ctx, rect, data);
         }
     }
     if highlight {
         let tokens = *ctx.tokens;
-        ctx.stroke(rect, tokens.glass_window.radius, 1.0, tokens.accent);
+        ctx.stroke(rect, tokens.glass_popover.radius, 1.0, tokens.accent);
     }
 }
 
-/// 歌曲信息：浅色玻璃 + 封面 + 标题 + 艺人。
+/// 歌曲信息：深色玻璃 + 封面 + 标题 + 艺人。
 fn draw_track(
     ctx: &mut UiCtx,
     rect: Rect,
@@ -1029,7 +1099,7 @@ fn draw_track(
     rpc: &RpcView,
     covers: &mut CoverCache,
 ) {
-    let style = ctx.tokens.glass_window;
+    let style = ctx.tokens.glass_popover;
     shell::glass(ctx, rect, style, 0.95, |ctx, content| {
         let tokens = *ctx.tokens;
         let cover = Rect::new(content.x, content.y, content.h, content.h);
@@ -1078,9 +1148,9 @@ fn draw_lyric(ctx: &mut UiCtx, rect: Rect, data: &Data, lyrics: &Lyrics) {
     crate::pages::draw_lyrics(ctx, content, ID_LYRIC_SCROLL, lyrics, data.position_ms);
 }
 
-/// 歌曲进度：浅色玻璃 + 当前时间 / 总时长 + 胶囊进度条。
+/// 歌曲进度：深色玻璃 + 当前时间 / 总时长 + 胶囊进度条。
 fn draw_progress(ctx: &mut UiCtx, rect: Rect, data: &Data) {
-    let style = ctx.tokens.glass_window;
+    let style = ctx.tokens.glass_popover;
     shell::glass(ctx, rect, style, 0.95, |ctx, content| {
         let tokens = *ctx.tokens;
         let label_rect = Rect::new(

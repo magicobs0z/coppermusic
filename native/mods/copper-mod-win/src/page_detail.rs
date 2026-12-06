@@ -384,35 +384,63 @@ impl PlaylistState {
         }
 
         // 标题行：返回 + 封面 + 名称 + 曲目数。
-        let cover_rect = Rect::new(back.right() + tokens.space.s2, rect.y, button, button);
+        let cover_side = tokens.control.h_lg;
+        let cover_rect = Rect::new(
+            back.right() + tokens.space.s2,
+            rect.y,
+            cover_side,
+            cover_side,
+        );
         let cover_url = self
             .info
             .as_ref()
             .map(|info| info.cover_url.clone())
             .unwrap_or_default();
         pages::cover_image(ctx, cover_rect, &cover_url, covers, Icon::ListMusic);
+        let title_w =
+            (play_all.x - tokens.space.s3 - cover_rect.right() - tokens.space.s2).max(0.0);
+        let title_h = tokens.font.xl + tokens.space.s1;
         let title_rect = Rect::new(
-            cover_rect.right() + tokens.space.s2,
+            cover_rect.right() + tokens.space.s3,
             rect.y,
-            (play_all.x - tokens.space.s3 - cover_rect.right() - tokens.space.s2).max(0.0),
-            button,
+            title_w,
+            title_h,
+        );
+        ctx.text_left(
+            &self.name,
+            title_rect,
+            tokens.font.xl,
+            tokens.text,
+            Some(title_w),
         );
         let count = i18n::t_with("trackCount", &[("count", &self.track_count.to_string())]);
-        pages::section_title(ctx, title_rect, &self.name, &count);
+        let count_rect = Rect::new(
+            title_rect.x,
+            title_rect.bottom(),
+            title_w,
+            tokens.font.sm + tokens.space.s1,
+        );
+        ctx.text_left(
+            &count,
+            count_rect,
+            tokens.font.sm,
+            tokens.text_secondary,
+            Some(title_w),
+        );
 
-        let mut top = rect.y + button + tokens.space.s2;
+        let mut top = cover_rect.bottom() + tokens.space.s3;
         if let Some(info) = self.info.as_ref() {
             if !info.creator.is_empty() {
                 let creator_rect = Rect::new(
                     rect.x,
                     top,
                     rect.w,
-                    tokens.font.xs + tokens.space.s1,
+                    tokens.font.sm + tokens.space.s1,
                 );
                 ctx.text_left(
                     &info.creator,
                     creator_rect,
-                    tokens.font.xs,
+                    tokens.font.sm,
                     tokens.text_secondary,
                     Some(rect.w),
                 );
@@ -422,19 +450,19 @@ impl PlaylistState {
                 let description = pages::ellipsize(
                     ctx,
                     &info.description,
-                    tokens.font.xs,
+                    tokens.font.sm,
                     rect.w,
                 );
                 let description_rect = Rect::new(
                     rect.x,
                     top,
                     rect.w,
-                    tokens.font.xs + tokens.space.s2,
+                    tokens.font.sm + tokens.space.s2,
                 );
                 ctx.text_left(
                     &description,
                     description_rect,
-                    tokens.font.xs,
+                    tokens.font.sm,
                     tokens.text_disabled,
                     None,
                 );

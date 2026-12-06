@@ -101,13 +101,13 @@ pub fn section_title(ctx: &mut UiCtx, rect: Rect, title: &str, note: &str) {
     let note_w = if note.is_empty() {
         0.0
     } else {
-        ctx.text.measure(note, tokens.font.xs).width + tokens.space.s3
+        ctx.text.measure(note, tokens.font.sm).width + tokens.space.s3
     };
     let title_rect = Rect::new(rect.x, rect.y, (rect.w - note_w).max(0.0), rect.h);
     ctx.text_left(
         title,
         title_rect,
-        tokens.font.md,
+        tokens.font.lg,
         tokens.text,
         Some(title_rect.w),
     );
@@ -115,7 +115,7 @@ pub fn section_title(ctx: &mut UiCtx, rect: Rect, title: &str, note: &str) {
         ctx.text_right(
             note,
             Rect::new(title_rect.right(), rect.y, note_w, rect.h),
-            tokens.font.xs,
+            tokens.font.sm,
             tokens.text_disabled,
         );
     }
@@ -210,15 +210,15 @@ pub fn track_row(
     ctx.text_right(
         &format_time(track.duration_ms),
         duration_rect,
-        tokens.font.xs,
-        tokens.text_disabled,
+        tokens.font.sm,
+        tokens.text_secondary,
     );
 
     // 序号：当前播放用图标。
     let index_w = tokens.space.s5;
     let index_rect = Rect::new(row.x + tokens.space.s2, row.y, index_w, row.h);
     if current {
-        let size = tokens.font.sm;
+        let size = tokens.font.md;
         ctx.icon(
             Icon::Play,
             Rect::new(
@@ -233,7 +233,7 @@ pub fn track_row(
         ctx.text_left(
             &format!("{}", index + 1),
             index_rect,
-            tokens.font.xs,
+            tokens.font.sm,
             tokens.text_disabled,
             None,
         );
@@ -251,9 +251,9 @@ pub fn track_row(
         title_rect,
         tokens.font.md,
         if current {
-            tokens.text
+            tokens.accent
         } else {
-            tokens.text_secondary
+            tokens.text
         },
         Some(title_w),
     );
@@ -262,7 +262,7 @@ pub fn track_row(
     let artist_color = if artist_state.hovered && !track.artist_links.is_empty() {
         tokens.accent
     } else {
-        tokens.text_disabled
+        tokens.text_secondary
     };
     ctx.text_left(
         track.artists_or_placeholder(),
@@ -360,8 +360,8 @@ pub fn playlist_card(
         Some(text_w),
     );
     let count = i18n::t_with("trackCount", &[("count", &item.track_count.to_string())]);
-    let count_rect = Rect::new(text_x, name_rect.bottom(), text_w, tokens.font.xs + tokens.space.s1);
-    ctx.text_left(&count, count_rect, tokens.font.xs, tokens.text_disabled, None);
+    let count_rect = Rect::new(text_x, name_rect.bottom(), text_w, tokens.font.sm + tokens.space.s1);
+    ctx.text_left(&count, count_rect, tokens.font.sm, tokens.text_disabled, None);
     state.clicked
 }
 

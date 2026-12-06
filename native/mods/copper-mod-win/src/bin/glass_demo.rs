@@ -151,6 +151,13 @@ fn main() -> Result<()> {
         if std::env::var("COPPER_DEMO_COVER").is_ok() {
             CopperPlayerMod::demo_cover_stream_start();
         }
+        // 正常游戏模式自检：COPPER_DEMO_GAME=1 关掉主界面，只留不响应输入的小组件。
+        if std::env::var("COPPER_DEMO_GAME")
+            .map(|value| value == "1")
+            .unwrap_or(false)
+        {
+            CopperPlayerMod::demo_set_main_open(false);
+        }
         let mut message = MSG::default();
         // 截图自检用：COPPER_DEMO_DUMP 指定 BMP 路径，把后备缓冲读回磁盘
         // （无显示器的会话里屏幕抓取拿不到 D3D 内容，读回是唯一可靠的自检方式）。

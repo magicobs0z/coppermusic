@@ -51,30 +51,30 @@ pub fn draw(
     }
 
     let mut top = right.y;
-    let title_h = tokens.font.xl + tokens.space.s2;
+    let title_h = tokens.font.xxl + tokens.space.s2;
     ctx.text_left(
         data.title_or_placeholder(),
         Rect::new(right.x, top, right.w, title_h),
-        tokens.font.xl,
+        tokens.font.xxl,
         tokens.text,
         Some(right.w),
     );
     top += title_h;
-    let artist_h = tokens.font.sm + tokens.space.s2;
+    let artist_h = tokens.font.md + tokens.space.s2;
     ctx.text_left(
         data.artists_or_placeholder(),
         Rect::new(right.x, top, right.w, artist_h),
-        tokens.font.sm,
+        tokens.font.md,
         tokens.text_secondary,
         Some(right.w),
     );
     top += artist_h;
     if !data.album.is_empty() {
-        let album_h = tokens.font.xs + tokens.space.s3;
+        let album_h = tokens.font.sm + tokens.space.s3;
         ctx.text_left(
             &data.album,
             Rect::new(right.x, top, right.w, album_h),
-            tokens.font.xs,
+            tokens.font.sm,
             tokens.text_disabled,
             Some(right.w),
         );
@@ -119,14 +119,9 @@ pub fn draw(
             tokens.text_secondary,
             Some(label_rect.w),
         );
-        top = action.bottom() + tokens.space.s2;
+        top = action.bottom() + tokens.space.s4;
     }
 
-    let body = Rect::new(
-        right.x,
-        top,
-        right.w,
-        (right.bottom() - top).max(0.0),
-    );
+    let body = Rect::new(right.x, top, right.w, (right.bottom() - top).max(0.0));
     pages::draw_lyrics(ctx, body, ID_LYRIC_SCROLL, lyrics, data.position_ms);
 }

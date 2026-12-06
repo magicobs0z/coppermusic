@@ -108,7 +108,19 @@ pub fn glass<'a>(
     opacity: f32,
     content: impl FnOnce(&mut UiCtx<'a>, Rect),
 ) {
-    let tokens = *ctx.tokens;
+    let padding = ctx.tokens.space.s4;
+    glass_padded(ctx, rect, style, opacity, padding, content);
+}
+
+/// 同 [`glass`]，但内容区内缩量由调用方给（页面壳用更大的留白）。
+pub fn glass_padded<'a>(
+    ctx: &mut UiCtx<'a>,
+    rect: Rect,
+    style: Glass,
+    opacity: f32,
+    padding: f32,
+    content: impl FnOnce(&mut UiCtx<'a>, Rect),
+) {
     let radius = style.radius;
     let shadow = style.shadow;
     ctx.shadow(rect, radius, shadow.offset_y, shadow.blur, shadow.alpha);
@@ -126,7 +138,7 @@ pub fn glass<'a>(
         highlight: style.highlight,
     });
     ctx.stroke(rect, radius, 1.0, style.border);
-    content(ctx, rect.inset(tokens.space.s4));
+    content(ctx, rect.inset(padding));
 }
 
 /// 壳内玻璃面板：模糊 + 染色 + 描边，但不投影（投影属于外层壳）。

@@ -2,7 +2,7 @@
 //!
 //! 组件库只允许从这里取颜色、圆角、间距、字号与动效时长，禁止字面量。
 //! 模组不跟随启动器主题：只有 [`ThemeTokens::dark`] 与 [`ThemeTokens::light`]
-//! 两套内置表，同一帧里可以并存（页面壳用浅色，主页面与浮层用深色）。
+//! 两套内置表，同一帧里可以并存（壳与面板用深色，游戏内独立小组件用浅色）。
 
 use crate::Color;
 
@@ -97,6 +97,8 @@ pub struct FontSize {
     pub md: f32,
     pub lg: f32,
     pub xl: f32,
+    /// 页面主标题（正在播放的曲名、歌单名）。
+    pub xxl: f32,
 }
 
 /// 线性过渡时长（毫秒）。弹簧动效不使用这里。
@@ -135,12 +137,14 @@ pub struct ThemeTokens {
     pub shadow_glass: Shadow,
     /// 无卡片内容（歌词、频谱）用的大面积浅阴影。
     pub shadow_soft: Shadow,
-    /// 窗口玻璃：页面壳外层（浅色、大圆角）。
+    /// 窗口玻璃：页面壳外层（深色、大圆角）。
     pub glass_window: Glass,
-    /// 侧栏玻璃：壳内主页面（深色、稍小圆角）。
+    /// 壳内面板玻璃：内容区与播放栏（比壳亮一档，不投影）。
     pub glass_sidebar: Glass,
     /// 选中块 / 轻量浮层玻璃。
     pub glass_selection: Glass,
+    /// 弹层玻璃：浮在面板之上，带投影。
+    pub glass_popover: Glass,
     pub segment_track: Color,
     pub segment_thumb: Color,
     pub segment_thumb_ring: Color,
@@ -153,38 +157,36 @@ pub struct ThemeTokens {
     pub duration: Duration,
 }
 
-/// 窗口玻璃：页面壳外层。浅色、大圆角、宽斜面，投影 36px。
-///
-/// 数值对齐 DangoMusic 的窗口玻璃：`maxLuma` 提高以适应浅色玻璃（否则亮背景会被压暗），
-/// 其余（斜面、折射、色散、饱和度）保持一致。
+/// 窗口玻璃：页面壳外层。深色染色 + 低亮度上限，白字在任意游戏画面上都清楚；
+/// 大圆角、宽斜面，投影 48px。
 const GLASS_WINDOW: Glass = Glass {
-    radius: 30.0,
-    tint: rgba(255, 255, 255, 0.22),
-    // 浅色玻璃不压暗背景（通透），只靠白纱与高光提亮。
-    max_luma: 1.0,
-    saturation: 1.35,
+    radius: 28.0,
+    tint: rgba(10, 13, 18, 0.34),
+    // 壳本身压暗背景：游戏画面再亮，壳上的白字也不会糊掉。
+    max_luma: 0.30,
+    saturation: 1.40,
     frost: 0.85,
     refraction: 22.0,
     bevel: 26.0,
     dispersion: 0.30,
     highlight: 1.0,
-    shadow: Shadow::new(14.0, 48.0, 0.45),
-    border: rgba(255, 255, 255, 0.55),
+    shadow: Shadow::new(14.0, 48.0, 0.50),
+    border: rgba(255, 255, 255, 0.16),
 };
 
-/// 侧栏玻璃：壳内主页面。深色染色 + 低亮度上限，白字在亮画面上也清楚。
+/// 壳内面板：内容区与播放栏。比壳亮一档，靠微色阶区分，不投影。
 const GLASS_SIDEBAR: Glass = Glass {
-    radius: 22.0,
-    tint: rgba(14, 18, 24, 0.18),
-    max_luma: 0.38,
+    radius: 20.0,
+    tint: rgba(255, 255, 255, 0.07),
+    max_luma: 0.40,
     saturation: 1.45,
     frost: 0.85,
     refraction: 22.0,
     bevel: 26.0,
     dispersion: 0.30,
     highlight: 1.0,
-    shadow: Shadow::new(10.0, 36.0, 0.30),
-    border: rgba(255, 255, 255, 0.12),
+    shadow: Shadow::new(0.0, 0.0, 0.0),
+    border: rgba(255, 255, 255, 0.10),
 };
 
 /// 选中块 / 轻量浮层玻璃：浅磨砂、短斜面、无投影。
@@ -202,10 +204,25 @@ const GLASS_SELECTION: Glass = Glass {
     border: rgba(255, 255, 255, 0.20),
 };
 
+/// 弹层玻璃：浮在面板之上。深色、压暗背景、带投影，白字才读得清。
+const GLASS_POPOVER: Glass = Glass {
+    radius: 18.0,
+    tint: rgba(12, 15, 21, 0.42),
+    max_luma: 0.34,
+    saturation: 1.45,
+    frost: 0.90,
+    refraction: 18.0,
+    bevel: 22.0,
+    dispersion: 0.30,
+    highlight: 1.0,
+    shadow: Shadow::new(10.0, 40.0, 0.50),
+    border: rgba(255, 255, 255, 0.16),
+};
+
 const RADIUS: Radius = Radius {
     sm: 6.0,
-    md: 10.0,
-    lg: 14.0,
+    md: 12.0,
+    lg: 16.0,
     full: 999.0,
 };
 
@@ -219,17 +236,18 @@ const SPACE: Space = Space {
 };
 
 const CONTROL: Control = Control {
-    h: 34.0,
-    h_sm: 28.0,
-    h_lg: 44.0,
+    h: 36.0,
+    h_sm: 30.0,
+    h_lg: 48.0,
 };
 
 const FONT: FontSize = FontSize {
-    xs: 11.0,
-    sm: 12.0,
-    md: 13.0,
-    lg: 15.0,
-    xl: 18.0,
+    xs: 12.0,
+    sm: 13.0,
+    md: 15.0,
+    lg: 17.0,
+    xl: 22.0,
+    xxl: 28.0,
 };
 
 const DURATION: Duration = Duration {
@@ -268,6 +286,7 @@ impl ThemeTokens {
             glass_window: GLASS_WINDOW,
             glass_sidebar: GLASS_SIDEBAR,
             glass_selection: GLASS_SELECTION,
+            glass_popover: GLASS_POPOVER,
             segment_track: rgba(255, 255, 255, 0.06),
             segment_thumb: hex(0x2a313b),
             segment_thumb_ring: rgba(255, 255, 255, 0.08),
@@ -310,6 +329,7 @@ impl ThemeTokens {
             glass_window: GLASS_WINDOW,
             glass_sidebar: GLASS_SIDEBAR,
             glass_selection: GLASS_SELECTION,
+            glass_popover: GLASS_POPOVER,
             segment_track: rgba(31, 35, 40, 0.06),
             segment_thumb: hex(0xffffff),
             segment_thumb_ring: rgba(31, 35, 40, 0.04),
@@ -355,8 +375,8 @@ mod tests {
         assert!(dark.is_dark());
         assert_eq!(dark.accent, hex(0xc97b3d));
         assert_eq!(dark.surface, hex(0x161b22));
-        assert_eq!(dark.radius.lg, 14.0);
-        assert_eq!(dark.font.md, 13.0);
+        assert_eq!(dark.radius.lg, 16.0);
+        assert_eq!(dark.font.md, 15.0);
         let light = ThemeTokens::light();
         assert!(!light.is_dark());
         assert_eq!(light.surface, hex(0xffffff));
@@ -379,6 +399,7 @@ mod tests {
         assert_eq!(dark.glass_window, light.glass_window);
         assert_eq!(dark.glass_sidebar, light.glass_sidebar);
         assert_eq!(dark.glass_selection, light.glass_selection);
+        assert_eq!(dark.glass_popover, light.glass_popover);
         for (a, b) in [
             (dark.shadow_glass, light.shadow_glass),
             (dark.shadow_soft, light.shadow_soft),
@@ -394,9 +415,12 @@ mod tests {
         // 三档玻璃各自参数不同，层次才有区分。
         assert!(tokens.glass_window.radius > tokens.glass_sidebar.radius);
         assert!(tokens.glass_sidebar.radius > tokens.glass_selection.radius);
-        // 窗口玻璃是浅色的（白染色），侧栏是深色的（低亮度上限）。
-        assert!(tokens.glass_window.tint.0[0] > 0.9);
-        assert!(tokens.glass_window.max_luma > tokens.glass_sidebar.max_luma);
+        // 壳是深色的（低亮度上限），壳内面板比壳亮一档。
+        assert!(tokens.glass_window.max_luma < tokens.glass_sidebar.max_luma);
+        assert!(tokens.glass_sidebar.max_luma < tokens.glass_selection.max_luma);
+        // 壳内面板不投影：投影属于外层壳。
+        assert_eq!(tokens.glass_sidebar.shadow.blur, 0.0);
+        assert!(tokens.glass_window.shadow.blur > 0.0);
         // 选中块不投影。
         assert_eq!(tokens.glass_selection.shadow.blur, 0.0);
         // 斜面必须明显宽于折射位移，否则没有透镜厚度感。

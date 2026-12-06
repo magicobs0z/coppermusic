@@ -22,6 +22,7 @@ const ID_CLEAR_AUDIO: WidgetId = WidgetId::new(904);
 const ID_CLEAR_COVER: WidgetId = WidgetId::new(905);
 const ID_CLEAR_ALL: WidgetId = WidgetId::new(906);
 const ID_ACCOUNT: WidgetId = WidgetId::new(907);
+const ID_HOTKEY: WidgetId = WidgetId::new(908);
 
 /// 缓存上限档位（字节）。
 const CACHE_LIMITS: [u64; 5] = [
@@ -129,18 +130,20 @@ pub fn draw(
     const SECTION_PLAYBACK: usize = 0;
     const ROW_QUALITY: usize = 1;
     const ROW_AUTO_PLAY: usize = 2;
-    const SECTION_CACHE: usize = 3;
-    const ROW_CACHE_SUMMARY: usize = 4;
-    const ROW_CACHE_LIMIT: usize = 5;
-    const ROW_CACHE_CLEAR: usize = 6;
-    const SECTION_ABOUT: usize = 7;
-    const ROW_BACKEND: usize = 8;
-    const ROW_RPC: usize = 9;
-    const ROW_PLATFORM: usize = 10;
-    const ROW_ACCOUNT: usize = 11;
-    const ROWS: usize = 12;
+    const SECTION_INTERFACE: usize = 3;
+    const ROW_HOTKEY: usize = 4;
+    const SECTION_CACHE: usize = 5;
+    const ROW_CACHE_SUMMARY: usize = 6;
+    const ROW_CACHE_LIMIT: usize = 7;
+    const ROW_CACHE_CLEAR: usize = 8;
+    const SECTION_ABOUT: usize = 9;
+    const ROW_BACKEND: usize = 10;
+    const ROW_RPC: usize = 11;
+    const ROW_PLATFORM: usize = 12;
+    const ROW_ACCOUNT: usize = 13;
+    const ROWS: usize = 14;
 
-    let row_h = tokens.control.h;
+    let row_h = tokens.control.h + tokens.space.s1;
     let mut scroll_state = std::mem::take(&mut state.scroll);
     scroll::scroll_view(
         ctx,
@@ -163,10 +166,11 @@ pub fn draw(
                             tokens.text_secondary,
                             Some(label.w),
                         );
+                        let control_w = (row.w * 0.7).min(tokens.space.s6 * 9.0);
                         let control = Rect::new(
-                            row.x + row.w * 0.3,
+                            row.right() - control_w,
                             row.y + (row.h - tokens.control.h_sm) * 0.5,
-                            (row.w * 0.7).min(tokens.space.s6 * 9.0),
+                            control_w,
                             tokens.control.h_sm,
                         );
                         let labels: Vec<&str> = QUALITIES.iter().map(|item| item.0).collect();
@@ -214,6 +218,65 @@ pub fn draw(
                             );
                         }
                     }
+                    SECTION_INTERFACE => {
+                        pages::section_title(ctx, row, i18n::t("settingsInterface"), "")
+                    }
+                    ROW_HOTKEY => {
+                        let label = Rect::new(row.x, row.y, row.w * 0.3, row.h);
+                        ctx.text_left(
+                            i18n::t("hotkeyToggle"),
+                            label,
+                            tokens.font.md,
+                            tokens.text_secondary,
+                            Some(label.w),
+                        );
+                        let recording = crate::hotkey::is_recording();
+                        let text = if recording {
+                            i18n::t("hotkeyRecording").to_owned()
+                        } else {
+                            crate::hotkey::label()
+                        };
+                        let width = ctx.text.measure(&text, tokens.font.sm).width
+                            + tokens.space.s4;
+                        let button = Rect::new(
+                            row.right() - width,
+                            row.y + (row.h - tokens.control.h_sm) * 0.5,
+                            width,
+                            tokens.control.h_sm,
+                        );
+                        if recording {
+                            let hint = Rect::new(
+                                row.x + row.w * 0.3,
+                                row.y,
+                                (button.x - tokens.space.s3 - row.x - row.w * 0.3).max(0.0),
+                                row.h,
+                            );
+                            ctx.text_left(
+                                i18n::t("hotkeyCancel"),
+                                hint,
+                                tokens.font.sm,
+                                tokens.text_disabled,
+                                Some(hint.w),
+                            );
+                        }
+                        if controls::button(
+                            ctx,
+                            ID_HOTKEY,
+                            button,
+                            &text,
+                            if recording {
+                                controls::ButtonKind::Primary
+                            } else {
+                                controls::ButtonKind::Secondary
+                            },
+                        ) {
+                            if recording {
+                                crate::hotkey::cancel_record();
+                            } else {
+                                crate::hotkey::begin_record();
+                            }
+                        }
+                    }
                     SECTION_CACHE => pages::section_title(ctx, row, i18n::t("settingsCache"), ""),
                     ROW_CACHE_SUMMARY => {
                         let label = Rect::new(row.x, row.y, row.w * 0.3, row.h);
@@ -243,19 +306,16 @@ pub fn draw(
                             row.h,
                         );
                         let _ = match text {
-                            Some(text) => ctx.text_left(
-                                &text,
-                                value_rect,
-                                tokens.font.sm,
-                                tokens.text,
-                                Some(value_rect.w),
-                            ),
-                            None => ctx.text_left(
+                            Some(text) => {
+                                let text =
+                                    pages::ellipsize(ctx, &text, tokens.font.sm, value_rect.w);
+                                ctx.text_right(&text, value_rect, tokens.font.sm, tokens.text)
+                            }
+                            None => ctx.text_right(
                                 i18n::t("loading"),
                                 value_rect,
                                 tokens.font.sm,
                                 tokens.text_disabled,
-                                None,
                             ),
                         };
                     }
@@ -268,10 +328,11 @@ pub fn draw(
                             tokens.text_secondary,
                             Some(label.w),
                         );
+                        let control_w = (row.w * 0.7).min(tokens.space.s6 * 9.0);
                         let control = Rect::new(
-                            row.x + row.w * 0.3,
+                            row.right() - control_w,
                             row.y + (row.h - tokens.control.h_sm) * 0.5,
-                            (row.w * 0.7).min(tokens.space.s6 * 9.0),
+                            control_w,
                             tokens.control.h_sm,
                         );
                         let labels: Vec<String> = CACHE_LIMITS
@@ -416,11 +477,6 @@ fn info_row(ctx: &mut UiCtx, row: Rect, label: &str, value: String) {
     } else {
         value
     };
-    ctx.text_left(
-        &text,
-        value_rect,
-        tokens.font.sm,
-        tokens.text,
-        Some(value_rect.w),
-    );
+    let text = pages::ellipsize(ctx, &text, tokens.font.sm, value_rect.w);
+    ctx.text_right(&text, value_rect, tokens.font.sm, tokens.text);
 }

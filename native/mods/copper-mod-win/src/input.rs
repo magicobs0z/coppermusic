@@ -292,6 +292,14 @@ unsafe extern "system" fn keyboard_hook_proc(
     }
 
     if down {
+        // 主界面快捷键优先：命中就切换主界面并吃掉这一下（松开事件由成对逻辑吞掉）。
+        if crate::hotkey::handle_key_down(vk, modifiers()) {
+            swallowed_keys()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .insert(vk);
+            return LRESULT(1);
+        }
         if !fresh(&TEXT_FOCUS, &TEXT_FOCUS_AT) {
             return CallNextHookEx(None, code, wparam, lparam);
         }
@@ -318,6 +326,26 @@ unsafe extern "system" fn keyboard_hook_proc(
         return LRESULT(1);
     }
     CallNextHookEx(None, code, wparam, lparam)
+}
+
+/// 当前按住的修饰键位（[`crate::hotkey`] 的 `MOD_*`）。
+unsafe fn modifiers() -> u32 {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
+
+    let down = |key: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY| {
+        GetKeyState(key.0 as i32) as u16 & 0x8000 != 0
+    };
+    let mut mods = 0;
+    if down(VK_CONTROL) {
+        mods |= crate::hotkey::MOD_CTRL;
+    }
+    if down(VK_SHIFT) {
+        mods |= crate::hotkey::MOD_SHIFT;
+    }
+    if down(VK_MENU) {
+        mods |= crate::hotkey::MOD_ALT;
+    }
+    mods
 }
 
 /// 把虚拟键换算成 [`KeyEvent`]：功能键直接映射，其余用 `ToUnicodeEx` 取字符。

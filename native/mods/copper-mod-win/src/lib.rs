@@ -17,6 +17,8 @@ mod diag;
 #[cfg(windows)]
 mod hooks;
 #[cfg(windows)]
+mod hotkey;
+#[cfg(windows)]
 mod images;
 #[cfg(windows)]
 mod infra_demo;
@@ -168,7 +170,6 @@ pub extern "C" fn copper_mod_shutdown() {
     // 卸载后钩子可能还在：清掉覆盖状态，避免残留的吞输入。
     crate::input::reset();
 }
-
 #[cfg(not(windows))]
 #[no_mangle]
 pub extern "C" fn copper_mod_abi_version() -> u32 {
@@ -256,6 +257,13 @@ pub fn demo_input_start() {
 #[doc(hidden)]
 pub fn demo_cover_stream_start() {
     images::start();
+}
+
+/// 独立验证程序用：设定主界面开关（`COPPER_DEMO_GAME=1` 自检正常游戏模式时用）。
+#[cfg(windows)]
+#[doc(hidden)]
+pub fn demo_set_main_open(open: bool) {
+    hotkey::set_main_open(open);
 }
 
 /// 独立验证程序的渲染入口，复用游戏内模组的 D3D11 玻璃管线。
