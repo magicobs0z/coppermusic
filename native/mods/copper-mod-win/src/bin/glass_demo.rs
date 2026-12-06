@@ -128,7 +128,8 @@ fn main() -> Result<()> {
         let _ = feature;
 
         let started = Instant::now();
-        // 截图自检用：COPPER_DEMO_TAB 指定标签页，COPPER_DEMO_ADJUST=1 切到调整位置模式。
+        // 截图自检用：COPPER_DEMO_TAB 指定导航项，COPPER_DEMO_ADJUST=1 切到调整位置模式，
+        // COPPER_DEMO_POPOVER 指定要强制打开的弹层（queue / add / quality / device）。
         let demo_tab = std::env::var("COPPER_DEMO_TAB")
             .ok()
             .and_then(|value| value.parse::<usize>().ok())
@@ -136,6 +137,7 @@ fn main() -> Result<()> {
         let demo_adjust = std::env::var("COPPER_DEMO_ADJUST")
             .map(|value| value == "1")
             .unwrap_or(false);
+        let demo_popover = std::env::var("COPPER_DEMO_POPOVER").ok();
         // 基础设施自检页：文本输入、裁剪、虚拟列表、Toast。
         let demo_infra = std::env::var("COPPER_DEMO_INFRA")
             .map(|value| value == "1")
@@ -173,7 +175,13 @@ fn main() -> Result<()> {
                 let glass = if demo_infra {
                     CopperPlayerMod::infra_demo_list(width, height)
                 } else {
-                    CopperPlayerMod::glass_demo_list_at(width, height, demo_tab, demo_adjust)
+                    CopperPlayerMod::glass_demo_list_at(
+                        width,
+                        height,
+                        demo_tab,
+                        demo_adjust,
+                        demo_popover.as_deref(),
+                    )
                 };
                 CopperPlayerMod::render_draw_list(&swapchain, &glass, true);
                 frame += 1;

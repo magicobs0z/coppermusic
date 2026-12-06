@@ -107,6 +107,11 @@ impl ModCore {
         self.transport.is_some()
     }
 
+    /// 是否具备 RPC 能力：没有 WS 客户端时请求永远排队，UI 需要直接提示不可用。
+    pub fn has_rpc(&self) -> bool {
+        self.ws.is_some()
+    }
+
     /// 渲染线程每帧调用：只读共享内存，绝不做网络 IO。
     pub fn refresh(&self) {
         let Some(transport) = &self.transport else {

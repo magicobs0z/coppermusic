@@ -145,5 +145,17 @@
   "modDisconnectedHint": "Player backend not connected: open the player page in the launcher, then enter the game",
   "modeSequential": "In order",
   "modeLoopAll": "Loop all",
-  "modeLoopOne": "Loop one"
+  "modeLoopOne": "Loop one",
+  "modeShuffle": "Shuffle",
+  "queueCleared": "Queue cleared",
+  "removedFromQueue": "Removed from queue",
+  "queueReordered": "Queue reordered",
+  "dragToReorder": "Drag to reorder",
+  "addedToFavorites": "Added to favorites",
+  "removedFromFavorites": "Removed from favorites",
+  "playModeChanged": "Play mode: {mode}",
+  "qualityChanged": "Quality changed",
+  "outputDeviceChanged": "Output device switched",
+  "devicesEmpty": "No output devices available",
+  "operationFailed": "Operation failed"
 }

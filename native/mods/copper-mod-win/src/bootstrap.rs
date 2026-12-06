@@ -21,6 +21,8 @@ fn start() {
             diag::log(&format!("已连接后端，通道={}", core.has_channel()));
             let core = Arc::new(core);
             core.spawn_ws_poller();
+            // 目录 / 资料库 / 队列写操作走异步 RPC 通道，渲染线程只读缓存。
+            core.spawn_rpc();
             let _ = CORE.set(core);
         }
         Err(error) => {

@@ -145,5 +145,17 @@
   "modDisconnectedHint": "未连接播放器后端：打开启动器的播放器页面后再进入游戏",
   "modeSequential": "顺序",
   "modeLoopAll": "列表循环",
-  "modeLoopOne": "单曲循环"
+  "modeLoopOne": "单曲循环",
+  "modeShuffle": "随机播放",
+  "queueCleared": "已清空队列",
+  "removedFromQueue": "已从队列移除",
+  "queueReordered": "已调整队列顺序",
+  "dragToReorder": "拖动排序",
+  "addedToFavorites": "已加入喜欢",
+  "removedFromFavorites": "已取消喜欢",
+  "playModeChanged": "播放模式：{mode}",
+  "qualityChanged": "已切换音质",
+  "outputDeviceChanged": "已切换输出设备",
+  "devicesEmpty": "没有可用的输出设备",
+  "operationFailed": "操作失败"
 }

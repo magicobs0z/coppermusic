@@ -15,9 +15,19 @@ mod diag;
 #[cfg(windows)]
 mod hooks;
 #[cfg(windows)]
+mod infra_demo;
+#[cfg(windows)]
 mod input;
 #[cfg(windows)]
+mod now_playing;
+#[cfg(windows)]
 mod overlay;
+#[cfg(windows)]
+mod overlay_data;
+#[cfg(windows)]
+mod player_bar;
+#[cfg(windows)]
+mod popovers;
 #[cfg(windows)]
 mod text_dwrite;
 #[cfg(windows)]
@@ -158,23 +168,41 @@ pub fn glass_demo_list(width: f32, height: f32) -> copper_mod_render::DrawList {
     overlay::build(None, width, height)
 }
 
-/// 独立验证程序用：强制指定标签页与「调整位置」模式，便于逐页截图自检。
+/// 独立验证程序用：强制指定导航项、「调整位置」模式与弹层，便于逐页截图自检。
 #[cfg(windows)]
 #[doc(hidden)]
 pub fn glass_demo_list_at(
     width: f32,
     height: f32,
-    tab: usize,
+    page: usize,
     adjust: bool,
+    popover: Option<&str>,
 ) -> copper_mod_render::DrawList {
-    overlay::build_at(None, width, height, tab, adjust)
+    use overlay_data::Popover;
+    let popover = popover.and_then(|name| match name {
+        "queue" => Some(Popover::Queue),
+        "add" => Some(Popover::AddToPlaylist),
+        "quality" => Some(Popover::Quality),
+        "device" => Some(Popover::Device),
+        _ => None,
+    });
+    overlay::build_at(
+        None,
+        width,
+        height,
+        overlay::DemoScene {
+            page,
+            adjust,
+            popover,
+        },
+    )
 }
 
 /// 独立验证程序用：基础设施自检页（文本输入 + 长列表滚动 + Toast）。
 #[cfg(windows)]
 #[doc(hidden)]
 pub fn infra_demo_list(width: f32, height: f32) -> copper_mod_render::DrawList {
-    overlay::build_infra_demo(width, height)
+    infra_demo::build(width, height)
 }
 
 /// 独立验证程序用：安装鼠标与键盘钩子，让自检页能接收真实输入。
