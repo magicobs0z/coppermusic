@@ -21,6 +21,8 @@ struct Raw {
 
 static RAW: OnceLock<Mutex<Raw>> = OnceLock::new();
 static OVER_UI: AtomicBool = AtomicBool::new(false);
+/// 本次按下是否被覆盖层吞掉；松开时据此决定是否一起吞掉。
+static SWALLOW_BUTTON: AtomicBool = AtomicBool::new(false);
 
 fn raw() -> &'static Mutex<Raw> {
     RAW.get_or_init(|| Mutex::new(Raw::default()))
@@ -146,9 +148,22 @@ unsafe extern "system" fn hook_proc(
         }
     }
     // 指针压在组件上时吞掉按键事件：覆盖层吃掉点击，游戏不会误触。
-    let button_event = message == WM_LBUTTONDOWN || message == WM_LBUTTONUP;
-    if button_event && OVER_UI.load(Ordering::Acquire) {
-        return LRESULT(1);
+    // 按下与松开必须成对处理：只吞一半会让游戏认为按键还按着（反之亦然），
+    // 之后的事件会被系统判成重复按下而丢弃。
+    match message {
+        WM_LBUTTONDOWN => {
+            if OVER_UI.load(Ordering::Acquire) {
+                SWALLOW_BUTTON.store(true, Ordering::Release);
+                return LRESULT(1);
+            }
+            SWALLOW_BUTTON.store(false, Ordering::Release);
+        }
+        WM_LBUTTONUP => {
+            if SWALLOW_BUTTON.swap(false, Ordering::AcqRel) {
+                return LRESULT(1);
+            }
+        }
+        _ => {}
     }
     CallNextHookEx(None, code, wparam, lparam)
 }

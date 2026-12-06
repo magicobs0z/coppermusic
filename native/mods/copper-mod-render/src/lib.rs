@@ -249,6 +249,12 @@ impl DrawList {
         if rect.rect.w <= 0.0 || rect.rect.h <= 0.0 {
             return;
         }
+        // 圆角按 SDF 计算：超过短边一半后整块会被判成在形状外，胶囊必须夹到短边一半。
+        let limit = (rect.rect.w.min(rect.rect.h) * 0.5).max(0.0);
+        let mut rect = rect;
+        for radius in rect.radius.iter_mut() {
+            *radius = radius.clamp(0.0, limit);
+        }
         self.primitives.push(Primitive::Rect(rect));
     }
 
@@ -301,12 +307,18 @@ impl DrawList {
                     continue;
                 }
                 Primitive::Rect(rect) => {
+                    // 描边矩形：顶点色用描边色，着色器按边框宽度只画内描边环。
+                    let color = if rect.border_width > 0.0 {
+                        rect.border_color
+                    } else {
+                        rect.color
+                    };
                     emit_quad(
                         vertices,
                         indices,
                         rect.rect,
                         [0.0, 0.0, 0.0, 0.0],
-                        rect.color,
+                        color,
                         [
                             rect.rect.x + rect.rect.w * 0.5,
                             rect.rect.y + rect.rect.h * 0.5,
@@ -550,6 +562,20 @@ mod tests {
         assert_eq!(batches[0].index_count, 12);
         assert_eq!(batches[1].kind, BatchKind::Image);
         assert_eq!(batches[1].texture, 3);
+    }
+
+    #[test]
+    fn capsule_radius_is_clamped_to_half_the_short_side() {
+        let mut list = DrawList::default();
+        list.push_rect(PaintRect::filled(
+            Rect::new(0.0, 0.0, 168.0, 34.0),
+            999.0,
+            Color::WHITE,
+        ));
+        let crate::Primitive::Rect(rect) = &list.primitives()[0] else {
+            panic!("应是矩形图元");
+        };
+        assert_eq!(rect.radius, [17.0; 4]);
     }
 
     #[test]

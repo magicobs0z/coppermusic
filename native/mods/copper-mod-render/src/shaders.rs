@@ -72,8 +72,9 @@ float4 PSMain(VSOut input) : SV_TARGET {
     float border = input.params.w;
     float4 color = input.color;
     if (border > 0.0) {
+        // 纯描边：只画内描边环，内部不填充。
         float band = saturate(1.0 - abs(d + border * 0.5) / max(border * 0.5, 0.0001));
-        fill = max(fill * 0.35, band);
+        fill = band;
     }
     color.a *= fill;
     return color;
@@ -335,8 +336,9 @@ void main() {
     float fill = clamp(1.0 - d / aa, 0.0, 1.0);
     float border = v_params.w;
     if (border > 0.0) {
+        // 纯描边：只画内描边环，内部不填充。
         float band = clamp(1.0 - abs(d + border * 0.5) / max(border * 0.5, 0.0001), 0.0, 1.0);
-        fill = max(fill * 0.35, band);
+        fill = band;
     }
     frag_color = vec4(v_color.rgb, v_color.a * fill);
 }
@@ -627,7 +629,14 @@ void main() {
     vec2 local = v_pix - v_params.xy;
     float d = rounded_box(local, v_extra, radius);
     float aa = max(fwidth(d), 0.0001);
-    frag_color = vec4(v_color.rgb, v_color.a * clamp(1.0 - d / aa, 0.0, 1.0));
+    float fill = clamp(1.0 - d / aa, 0.0, 1.0);
+    float border = v_params.w;
+    if (border > 0.0) {
+        // 纯描边：只画内描边环，内部不填充。
+        float band = clamp(1.0 - abs(d + border * 0.5) / max(border * 0.5, 0.0001), 0.0, 1.0);
+        fill = band;
+    }
+    frag_color = vec4(v_color.rgb, v_color.a * fill);
 }
 "#;
 
