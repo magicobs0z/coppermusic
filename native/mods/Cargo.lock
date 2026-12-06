@@ -60,6 +60,9 @@ dependencies = [
 [[package]]
 name = "copper-mod-render"
 version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
 
 [[package]]
 name = "copper-mod-win"

@@ -6,3 +6,4 @@ license.workspace = true
 description = "平台无关 DrawList、顶点批处理与 HLSL/GLSL 着色器源码。"
 
 [dependencies]
+serde_json.workspace = true

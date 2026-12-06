@@ -3,6 +3,7 @@
 //! D3D11 / GLES 后端只负责创建资源、上传纹理、按 [`Batch`] 提交 draw call。
 
 pub mod shaders;
+pub mod theme;
 
 pub const MAX_VERTICES: usize = 32 * 1024;
 pub const MAX_INDICES: usize = 48 * 1024;
