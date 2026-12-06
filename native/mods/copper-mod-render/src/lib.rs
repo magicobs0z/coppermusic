@@ -4,7 +4,9 @@
 
 pub mod anim;
 pub mod anchor;
+pub mod components;
 pub mod shaders;
+pub mod text;
 pub mod theme;
 
 pub const MAX_VERTICES: usize = 32 * 1024;

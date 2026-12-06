@@ -16,6 +16,10 @@ mod demo;
 mod diag;
 #[cfg(windows)]
 mod hooks;
+#[cfg(windows)]
+mod text_dwrite;
+#[cfg(windows)]
+mod text_host;
 
 #[cfg(windows)]
 use std::sync::atomic::AtomicBool;

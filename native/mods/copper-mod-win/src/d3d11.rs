@@ -20,7 +20,8 @@ use windows::Win32::Graphics::Direct3D::{ID3DBlob, D3D_PRIMITIVE_TOPOLOGY_TRIANG
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R32G32B32A32_FLOAT,
-    DXGI_FORMAT_R32G32_FLOAT, DXGI_FORMAT_R32_UINT, DXGI_FORMAT_UNKNOWN, DXGI_SAMPLE_DESC,
+    DXGI_FORMAT_R32G32_FLOAT, DXGI_FORMAT_R32_UINT, DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_UNKNOWN,
+    DXGI_SAMPLE_DESC,
 };
 use windows::Win32::Graphics::Dxgi::IDXGISwapChain;
 
@@ -47,6 +48,8 @@ struct Gpu {
     depth: ID3D11DepthStencilState,
     cover_srv: Option<ID3D11ShaderResourceView>,
     cover_hash: u64,
+    /// 文本图集（0 号纹理的 R8 覆盖率）。
+    atlas_srv: Option<ID3D11ShaderResourceView>,
     backdrop: Option<Backdrop>,
     vertices: Vec<Vertex>,
     indices: Vec<u32>,
@@ -500,6 +503,7 @@ impl Gpu {
             depth,
             cover_srv: None,
             cover_hash: 0,
+            atlas_srv: None,
             backdrop: None,
             vertices: Vec::with_capacity(MAX_VERTICES),
             indices: Vec::with_capacity(MAX_INDICES),
@@ -546,6 +550,7 @@ impl Gpu {
         if let (None, Some(core)) = (provided, core) {
             self.update_cover(core)?;
         }
+        self.sync_atlas()?;
         self.vertices.clear();
         self.indices.clear();
         let batches = list.build(&mut self.vertices, &mut self.indices);
@@ -737,10 +742,15 @@ impl Gpu {
         };
         self.context.PSSetShader(shader, None);
         let srv = match batch.kind {
-            BatchKind::Image | BatchKind::Text => self.cover_srv.clone(),
+            BatchKind::Image => self.cover_srv.clone(),
+            BatchKind::Text => self.atlas_srv.clone(),
             BatchKind::Blur => None,
             BatchKind::Ui => None,
         };
+        if batch.kind == BatchKind::Text && srv.is_none() {
+            // 字体不可用时没有图集：跳过文本批次，其余照常绘制。
+            return;
+        }
         if batch.kind == BatchKind::Blur {
             if let Some(backdrop) = &self.backdrop {
                 let srvs = [Some(backdrop.soft_a.srv.clone()), Some(backdrop.frost_a.srv.clone())];
@@ -751,6 +761,45 @@ impl Gpu {
         }
         self.context
             .DrawIndexed(batch.index_count, batch.index_start, 0);
+    }
+
+    /// 文本图集变脏时整张重建（不可变纹理 + 初始数据）。
+    /// 图集只在出现新字形时变脏，热起来之后不再产生纹理开销。
+    unsafe fn sync_atlas(&mut self) -> Result<(), String> {
+        let Some((width, height, pixels)) = crate::text_host::take_atlas_upload() else {
+            return Ok(());
+        };
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: width,
+            Height: height,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_R8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_IMMUTABLE,
+            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        let data = D3D11_SUBRESOURCE_DATA {
+            pSysMem: pixels.as_ptr() as *const c_void,
+            SysMemPitch: width,
+            SysMemSlicePitch: width * height,
+        };
+        let mut texture: Option<ID3D11Texture2D> = None;
+        self.device
+            .CreateTexture2D(&desc, Some(&data), Some(&mut texture))
+            .map_err(|error| format!("CreateTexture2D(atlas): {error}"))?;
+        let texture = texture.ok_or("CreateTexture2D(atlas) 未返回纹理")?;
+        let mut srv = None;
+        self.device
+            .CreateShaderResourceView(&texture, None, Some(&mut srv))
+            .map_err(|error| format!("CreateShaderResourceView(atlas): {error}"))?;
+        self.atlas_srv = srv;
+        Ok(())
     }
 
     unsafe fn update_cover(&mut self, core: &ModCore) -> Result<(), String> {
