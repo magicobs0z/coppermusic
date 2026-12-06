@@ -116,8 +116,12 @@ fn default_widgets() -> [Widget; 4] {
 pub enum DemoPage {
     Search,
     Playlist,
+    /// 本地歌单详情（可以拖动排序）。
+    LocalPlaylist,
     Artist,
     Discover,
+    /// 发现页的「歌单广场」分栏。
+    Square,
     Library,
     Settings,
     Login,
@@ -279,12 +283,17 @@ fn build_with(
     if let Some(core) = core {
         core.refresh();
     }
-    sync_lyrics(&mut overlay.lyrics, core);
+    let has_lyric_block = sync_lyrics(&mut overlay.lyrics, core);
     overlay.covers.update();
     let data = core.map_or_else(Data::placeholder, Data::collect);
 
     // RPC 视图与队列视图：先结算在途命令，再与快照对齐。
     overlay.rpc.update(core, &data);
+    // 歌词块 / 封面块缺失时回退到 RPC；块一到就以块为准。
+    overlay
+        .rpc
+        .update_lyrics(core, &data, has_lyric_block, &mut overlay.lyrics);
+    overlay.rpc.update_cover(core, &data);
     let (settled, failed) = overlay.rpc.take_queue_settled();
     for _ in 0..settled {
         overlay.queue.settle();
@@ -303,7 +312,10 @@ fn build_with(
         overlay.toast = Some(feedback_toast(feedback, time));
     }
     page_search::update(&mut overlay.pages.search, core, dt);
-    overlay.pages.playlist.update(core);
+    overlay
+        .pages
+        .playlist
+        .update(core, &mut overlay.pages.commands);
     overlay.pages.artist.update(core);
     overlay.pages.providers.update(core);
     overlay.pages.discover.update(core, &overlay.pages.providers);
@@ -344,6 +356,12 @@ fn build_with(
                         12,
                     );
                 }
+                DemoPage::LocalPlaylist => {
+                    overlay.pages.page = Page::Playlist;
+                    overlay.pages
+                        .playlist
+                        .open(None, "demo:playlist:0".to_owned(), "夜航".to_owned(), 10);
+                }
                 DemoPage::Artist => {
                     overlay.pages.page = Page::Artist;
                     overlay.pages.artist.open(
@@ -355,6 +373,11 @@ fn build_with(
                 DemoPage::Discover => {
                     overlay.pages.page = Page::Discover;
                     overlay.nav = 1;
+                }
+                DemoPage::Square => {
+                    overlay.pages.page = Page::Discover;
+                    overlay.nav = 1;
+                    overlay.pages.discover.tab = 2;
                 }
                 DemoPage::Library => {
                     overlay.pages.page = Page::Library;
@@ -417,6 +440,9 @@ fn build_with(
     if overlay.popover == Some(Popover::Device) {
         overlay.rpc.request_devices(core);
     }
+    if overlay.popover == Some(Popover::AddToPlaylist) {
+        overlay.rpc.request_provider_playlists(core);
+    }
 
     let mut next_mode = mode;
     let mut next_popover = overlay.popover;
@@ -475,6 +501,8 @@ fn build_with(
                     rect,
                     &data,
                     lyrics,
+                    rpc,
+                    covers,
                     hovered || widget.drag.active,
                 );
             }
@@ -807,7 +835,16 @@ fn draw_shell<'a>(
         }
         if bar_rect.w > 0.0 && bar_rect.h > 0.0 {
             shell::glass(ctx, bar_rect, style, 1.0, |ctx, inner| {
-                anchors = player_bar::draw(ctx, inner, bar, data, rpc, intent, active_popover);
+                anchors = player_bar::draw(
+                    ctx,
+                    inner,
+                    bar,
+                    data,
+                    rpc,
+                    intent,
+                    active_popover,
+                    covers,
+                );
             });
         }
         ctx.set_opacity(1.0);
@@ -840,7 +877,7 @@ fn draw_page(
     pages: &mut Pages,
 ) {
     match pages.page {
-        Page::NowPlaying => now_playing::draw(ctx, rect, data, lyrics),
+        Page::NowPlaying => now_playing::draw(ctx, rect, data, lyrics, rpc, covers, intent),
         Page::Search => page_search::draw(
             ctx,
             rect,
@@ -956,12 +993,14 @@ fn draw_widget<'a>(
     rect: Rect,
     data: &Data,
     lyrics: &Lyrics,
+    rpc: &RpcView,
+    covers: &mut CoverCache,
     highlight: bool,
 ) {
     match index {
         0 => {
             ctx.set_tokens(light);
-            draw_track(ctx, rect, data);
+            draw_track(ctx, rect, data, rpc, covers);
         }
         1 => {
             ctx.set_tokens(dark);
@@ -983,7 +1022,13 @@ fn draw_widget<'a>(
 }
 
 /// 歌曲信息：浅色玻璃 + 封面 + 标题 + 艺人。
-fn draw_track(ctx: &mut UiCtx, rect: Rect, data: &Data) {
+fn draw_track(
+    ctx: &mut UiCtx,
+    rect: Rect,
+    data: &Data,
+    rpc: &RpcView,
+    covers: &mut CoverCache,
+) {
     let style = ctx.tokens.glass_window;
     shell::glass(ctx, rect, style, 0.95, |ctx, content| {
         let tokens = *ctx.tokens;
@@ -991,8 +1036,8 @@ fn draw_track(ctx: &mut UiCtx, rect: Rect, data: &Data) {
         if data.has_cover {
             display::cover(ctx, cover, 0, 1.0);
         } else {
-            ctx.fill(cover, tokens.radius.md, tokens.surface_3);
-            ctx.icon(Icon::Music, cover.inset(cover.h * 0.3), tokens.text_disabled);
+            // 封面块缺失：走 `catalog.cover` 回退的地址，没有地址时画占位图标。
+            crate::pages::cover_image(ctx, cover, rpc.cover_url(), covers, Icon::Music);
         }
         let text_x = cover.right() + tokens.space.s3;
         let text_width = (content.right() - text_x).max(0.0);

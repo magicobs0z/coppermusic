@@ -4,6 +4,7 @@
 //! 播放栏是玻璃面板，与侧栏、内容区同级；弹层画在它之上，按钮矩形通过
 //! [`BarAnchors`] 回传给场景装配层，供弹层定位与「点击外部关闭」判断。
 
+use crate::images::CoverCache;
 use crate::overlay_data::{format_time, Data, Intent, PlayMode, Popover, RpcView};
 use copper_mod_render::components::{controls, display, UiCtx, WidgetId};
 use copper_mod_render::icons::Icon;
@@ -78,6 +79,7 @@ pub fn bar_height(tokens: &copper_mod_render::theme::ThemeTokens) -> f32 {
 }
 
 /// 画播放栏；`rect` 是玻璃面板的内容区。
+#[allow(clippy::too_many_arguments)]
 pub fn draw(
     ctx: &mut UiCtx,
     rect: Rect,
@@ -86,6 +88,7 @@ pub fn draw(
     rpc: &RpcView,
     intent: &mut Intent,
     active: Option<Popover>,
+    covers: &mut CoverCache,
 ) -> BarAnchors {
     let tokens = *ctx.tokens;
     let button = tokens.control.h;
@@ -103,13 +106,12 @@ pub fn draw(
         return anchors;
     }
 
-    // 封面：没有封面块时用占位图标。
+    // 封面：封面块优先，缺失时走 `catalog.cover` 回退，再没有才画占位图标。
     let cover = Rect::new(row.x, row.y, big, big);
     if data.has_cover {
         display::cover(ctx, cover, 0, 1.0);
     } else {
-        ctx.fill(cover, tokens.radius.md, tokens.surface_3);
-        ctx.icon(Icon::Music, cover.inset(big * 0.3), tokens.text_disabled);
+        crate::pages::cover_image(ctx, cover, rpc.cover_url(), covers, Icon::Music);
     }
     // 从右往左排固定宽度的控件，剩下的宽度留给标题 / 艺人。
     let mut x = row.right();

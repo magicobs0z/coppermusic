@@ -5,7 +5,8 @@
 //! 先算出每一行的矩形，再只画与可视区相交的部分。
 
 use crate::catalog::{
-    self, Board, Commands, HomeItem, HomeSection, PageState, ProvidersState, Query, TrackItem,
+    self, Board, CatalogPlaylist, Commands, HomeItem, HomeSection, IdName, PageState,
+    ProvidersState, Query, TrackItem,
 };
 use crate::images::CoverCache;
 use crate::page_search::play_values;
@@ -23,17 +24,24 @@ const ID_HOME: WidgetId = WidgetId::new(702);
 const ID_BOARDS: WidgetId = WidgetId::new(703);
 const ID_BOARD_BACK: WidgetId = WidgetId::new(704);
 const ID_BOARD_LIST: WidgetId = WidgetId::new(705);
+const ID_SQUARE_SORTS: WidgetId = WidgetId::new(706);
+const ID_SQUARE_TAGS: WidgetId = WidgetId::new(707);
+const ID_SQUARE: WidgetId = WidgetId::new(708);
 
 /// 歌单卡片宽度与高度（布局常量）。
 const CARD_W: f32 = 176.0;
 const CARD_H: f32 = 64.0;
 /// 榜单每页条数。
 const BOARD_LIMIT: u32 = 50;
+/// 歌单广场每页条数。
+const SQUARE_LIMIT: u32 = 30;
+/// 广场标签最多显示两行（后端把全部分类展平，太多时只露出前两行）。
+const TAG_ROWS: f32 = 2.0;
 
 /// 发现页跨帧状态。
 #[derive(Debug, Default)]
 pub struct DiscoverState {
-    /// 0 推荐 / 1 榜单。
+    /// 0 推荐 / 1 榜单 / 2 歌单广场。
     pub tab: usize,
     pub home: Query<Vec<HomeSection>>,
     pub home_scroll: ScrollState,
@@ -45,6 +53,15 @@ pub struct DiscoverState {
     pub board_tracks: PageState<TrackItem>,
     pub board_page: u32,
     pub board_scroll: ScrollState,
+    /// 歌单广场：分页歌单 + 后端给的排序项与标签。
+    pub square: PageState<CatalogPlaylist>,
+    pub square_page: u32,
+    pub square_scroll: ScrollState,
+    pub square_sorts: Vec<IdName>,
+    pub square_tags: Vec<IdName>,
+    /// 选中的排序项 / 标签 id；`None` 表示后端默认排序 / 全部标签。
+    pub square_sort: Option<String>,
+    pub square_tag: Option<String>,
     /// 上一次请求用的音源 id：换音源时重置列表。
     provider: String,
 }
@@ -66,6 +83,7 @@ impl DiscoverState {
             self.home_scroll.scroll_to(0.0);
             self.boards_scroll.scroll_to(0.0);
             self.board_scroll.scroll_to(0.0);
+            self.reset_square();
         }
 
         let home_key = format!("catalog.home:{provider}");
@@ -89,6 +107,56 @@ impl DiscoverState {
             catalog::parse_boards,
             Some(catalog::demo_boards()),
         );
+
+        if self.square_page == 0 {
+            self.square_page = 1;
+        }
+        let sort = self.square_sort.clone().unwrap_or_default();
+        let tag = self.square_tag.clone().unwrap_or_default();
+        let key = format!(
+            "catalog.playlistSquare:{provider}:{sort}:{tag}:{}",
+            self.square_page
+        );
+        let mut params = json!({
+            "provider": provider,
+            "page": self.square_page,
+            "limit": SQUARE_LIMIT,
+        });
+        if !sort.is_empty() {
+            params["sortId"] = json!(sort);
+        }
+        if !tag.is_empty() {
+            params["tagId"] = json!(tag);
+        }
+        let demo = (self.square_page == 1).then(|| {
+            catalog::PageResult::new(catalog::demo_catalog_playlists(12), false)
+        });
+        // 排序项与标签只在响应里给：解析时顺手取出来，页面据此画筛选胶囊。
+        let mut sorts = std::mem::take(&mut self.square_sorts);
+        let mut tags = std::mem::take(&mut self.square_tags);
+        let demo_sorts = catalog::demo_square_sorts();
+        let demo_tags = catalog::demo_square_tags();
+        let is_demo = core.is_none();
+        self.square.load(
+            core,
+            &key,
+            "catalog.playlistSquare",
+            params,
+            RequestOptions::cached(120_000),
+            self.square_page,
+            catalog::parse_playlist_square,
+            |value| {
+                sorts = catalog::parse_id_names(value, "sorts");
+                tags = catalog::parse_id_names(value, "tags");
+            },
+            demo,
+        );
+        if is_demo {
+            sorts = demo_sorts;
+            tags = demo_tags;
+        }
+        self.square_sorts = sorts;
+        self.square_tags = tags;
 
         let Some(board_id) = self.board_id.clone() else {
             return;
@@ -134,7 +202,33 @@ impl DiscoverState {
         self.board_tracks.reset();
         self.board_page = 0;
     }
+
+    /// 歌单广场换筛选条件：清空已加载的页并回到顶部。
+    fn reset_square(&mut self) {
+        self.square.reset();
+        self.square_page = 0;
+        self.square_scroll.scroll_to(0.0);
+    }
+
+    /// 选中广场的排序项（`None` 回到后端默认排序）。
+    pub fn select_square_sort(&mut self, id: Option<String>) {
+        if self.square_sort == id {
+            return;
+        }
+        self.square_sort = id;
+        self.reset_square();
+    }
+
+    /// 选中广场的标签（`None` 表示全部标签）。
+    pub fn select_square_tag(&mut self, id: Option<String>) {
+        if self.square_tag == id {
+            return;
+        }
+        self.square_tag = id;
+        self.reset_square();
+    }
 }
+
 
 /// 画发现页。
 #[allow(clippy::too_many_arguments)]
@@ -171,15 +265,19 @@ pub fn draw(
         }
     }
 
-    // 分栏：推荐 / 榜单。
-    let tabs_w = (tokens.space.s6 * 5.0).min(rect.w);
+    // 分栏：推荐 / 榜单 / 歌单广场。
+    let tabs_w = (tokens.space.s6 * 7.5).min(rect.w);
     let tabs = Rect::new(
         rect.x,
         chip_rect.bottom() + tokens.space.s3,
         tabs_w,
         tokens.control.h,
     );
-    let labels = [i18n::t("discoverRecommend"), i18n::t("discoverCharts")];
+    let labels = [
+        i18n::t("discoverRecommend"),
+        i18n::t("discoverCharts"),
+        i18n::t("discoverSquare"),
+    ];
     controls::segmented(ctx, ID_TABS, tabs, &labels, &mut state.tab);
 
     let body = Rect::new(
@@ -214,7 +312,8 @@ pub fn draw(
             current_track,
             covers,
         ),
-        _ => draw_charts(ctx, body, core, state, providers, commands, nav, current_track),
+        1 => draw_charts(ctx, body, core, state, providers, commands, nav, current_track),
+        _ => draw_square(ctx, body, state, providers, nav, covers),
     }
 }
 
@@ -568,3 +667,136 @@ fn draw_charts(
     }
     let _ = providers;
 }
+
+/// 歌单广场：排序 / 标签胶囊（都来自响应）+ 分页歌单卡片网格。
+///
+/// 后端 `catalog.playlistSquare` 一次返回排序项、标签与当前页歌单，
+/// 换筛选条件时清空已加载的页重新从第 1 页拉。
+fn draw_square(
+    ctx: &mut UiCtx,
+    rect: Rect,
+    state: &mut DiscoverState,
+    providers: &ProvidersState,
+    nav: &mut Nav,
+    covers: &mut CoverCache,
+) {
+    let tokens = *ctx.tokens;
+    let provider = providers.current_id().unwrap_or_default();
+
+    // 排序胶囊：后端默认取第一项，所以未选中时高亮第一项。
+    let mut top = rect.y;
+    if !state.square_sorts.is_empty() {
+        let labels: Vec<String> = state
+            .square_sorts
+            .iter()
+            .map(|item| item.name.clone())
+            .collect();
+        let selected = state
+            .square_sort
+            .as_ref()
+            .and_then(|id| state.square_sorts.iter().position(|item| item.id == *id))
+            .or(Some(0));
+        let row = Rect::new(rect.x, top, rect.w, tokens.control.h_sm);
+        if let Some(index) = pages::chips(ctx, ID_SQUARE_SORTS, row, &labels, selected) {
+            let id = state.square_sorts.get(index).map(|item| item.id.clone());
+            state.select_square_sort(id);
+        }
+        top = row.bottom() + tokens.space.s2;
+    }
+
+    // 标签胶囊：第一项是「全部」（不传 tagId）。
+    if !state.square_tags.is_empty() {
+        let mut labels: Vec<String> = Vec::with_capacity(state.square_tags.len() + 1);
+        labels.push(i18n::t("squareAllTags").to_owned());
+        labels.extend(state.square_tags.iter().map(|item| item.name.clone()));
+        let selected = match state.square_tag.as_ref() {
+            Some(id) => state
+                .square_tags
+                .iter()
+                .position(|item| item.id == *id)
+                .map(|index| index + 1),
+            None => Some(0),
+        };
+        let height = tokens.control.h_sm * TAG_ROWS + tokens.space.s2 * (TAG_ROWS - 1.0);
+        let row = Rect::new(rect.x, top, rect.w, height);
+        if let Some(index) = pages::chips(ctx, ID_SQUARE_TAGS, row, &labels, selected) {
+            let id = if index == 0 {
+                None
+            } else {
+                state.square_tags.get(index - 1).map(|item| item.id.clone())
+            };
+            state.select_square_tag(id);
+        }
+        top = row.bottom() + tokens.space.s2;
+    }
+
+    let body = Rect::new(rect.x, top, rect.w, (rect.bottom() - top).max(0.0));
+    if body.h <= 0.0 {
+        return;
+    }
+    if state.square.items.is_empty() {
+        pages::state_message(
+            ctx,
+            body,
+            state.square.loading,
+            state.square.error.as_deref(),
+            i18n::t("squareEmpty"),
+            Some(i18n::t("squareEmptyHint")),
+        );
+        return;
+    }
+
+    let gap = tokens.space.s2;
+    let columns = ((body.w + gap) / (CARD_W + gap)).floor().max(1.0) as usize;
+    let row_h = CARD_H + gap;
+    let item_rows = (state.square.items.len() + columns - 1) / columns;
+    let rows = item_rows + usize::from(state.square.has_more);
+    let mut scroll_state = std::mem::take(&mut state.square_scroll);
+    let frame = scroll::scroll_view(
+        ctx,
+        ID_SQUARE,
+        body,
+        &mut scroll_state,
+        rows,
+        row_h,
+        |ctx, frame| {
+            for index in frame.first..frame.end.min(rows) {
+                let row = frame.row(index, row_h);
+                if index >= item_rows {
+                    let label = if state.square.loading {
+                        i18n::t("loading")
+                    } else {
+                        i18n::t("loadMore")
+                    };
+                    ctx.text_centered(label, row, tokens.font.sm, tokens.text_disabled);
+                    continue;
+                }
+                for column in 0..columns {
+                    let Some(playlist) = state.square.items.get(index * columns + column) else {
+                        break;
+                    };
+                    let card = Rect::new(
+                        row.x + (CARD_W + gap) * column as f32,
+                        row.y,
+                        CARD_W,
+                        CARD_H,
+                    );
+                    let id = ID_SQUARE.child((index * columns + column) as u64);
+                    if pages::playlist_card(ctx, id, card, playlist, covers) {
+                        nav.playlist = Some((
+                            Some(provider.clone()),
+                            playlist.id.clone(),
+                            playlist.name.clone(),
+                            playlist.track_count,
+                        ));
+                    }
+                }
+            }
+        },
+    );
+    state.square_scroll = scroll_state;
+    if frame.at_bottom && state.square.has_more && !state.square.loading {
+        state.square_page = state.square.page + 1;
+    }
+}
+

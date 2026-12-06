@@ -6,7 +6,7 @@
 
 use crate::catalog::{self, CatalogPlaylist, Commands, PageState, Query, TrackItem};
 use crate::images::CoverCache;
-use crate::overlay_data::{Data, Intent, PlayMode};
+use crate::overlay_data::{Data, Feedback, Intent, PlayMode};
 use crate::pages::{self, Nav};
 use copper_mod_core::{ModCore, Poll, RequestOptions};
 use copper_mod_render::components::{controls, scroll, ScrollState, UiCtx, WidgetId};
@@ -26,6 +26,8 @@ const ID_ARTIST_SONGS: WidgetId = WidgetId::new(512);
 const ID_ARTIST_ALBUMS: WidgetId = WidgetId::new(513);
 
 const PAGE_LIMIT: u32 = 50;
+/// 按下后移动超过该距离才算拖动，否则算点击。
+const DRAG_THRESHOLD: f32 = 4.0;
 
 /// 歌单详情页跨帧状态。
 #[derive(Debug, Default)]
@@ -45,6 +47,21 @@ pub struct PlaylistState {
     /// 保存流程里「新建歌单」请求的 key。
     save_key: String,
     save_seq: u64,
+    /// 拖动排序的源行；`None` 表示没有按下。
+    drag_from: Option<usize>,
+    /// 按下时的指针 y。
+    drag_start_y: f32,
+    /// 是否已进入拖动（移动超过阈值）。
+    dragging: bool,
+    /// 当前落点行。
+    drag_to: usize,
+    /// 在途的排序命令 key。
+    reorders: Vec<String>,
+    /// 换歌单后作废上一张歌单在途的排序命令。
+    stale_keys: Vec<String>,
+    /// 第一条排序命令发出前的曲目顺序：命令失败时整体回滚。
+    reorder_snapshot: Option<Vec<TrackItem>>,
+    reorder_seq: u64,
 }
 
 impl PlaylistState {
@@ -62,10 +79,28 @@ impl PlaylistState {
         self.want_page = 1;
         self.scroll.scroll_to(0.0);
         self.saving = None;
+        // 上一张歌单在途的排序命令结果已经用不上：挪进待作废列表，不回滚到新歌单上。
+        self.stale_keys.append(&mut self.reorders);
+        self.reorder_snapshot = None;
+        self.reset_drag();
+    }
+
+    fn reset_drag(&mut self) {
+        self.drag_from = None;
+        self.dragging = false;
+        self.drag_to = 0;
     }
 
     /// 每帧请求数据。
-    pub fn update(&mut self, core: Option<&ModCore>) {
+    pub fn update(&mut self, core: Option<&ModCore>, commands: &mut Commands) {
+        if let Some(core) = core {
+            for key in std::mem::take(&mut self.stale_keys) {
+                core.invalidate(&key);
+            }
+        } else {
+            self.stale_keys.clear();
+        }
+        self.settle_reorder(core, commands);
         if self.id.is_empty() || self.want_page == 0 {
             return;
         }
@@ -128,6 +163,84 @@ impl PlaylistState {
             demo,
         );
         self.settle_save(core);
+    }
+
+    /// 拖动结束后落一次排序：先本地乐观调整顺序，再发 `library.playlist.reorder`。
+    ///
+    /// 只有本地歌单能排序（平台歌单的顺序由平台决定）。命令失败时整体回滚到
+    /// 第一条排序命令发出前的顺序。
+    fn start_reorder(
+        &mut self,
+        core: Option<&ModCore>,
+        commands: &mut Commands,
+        from: usize,
+        to: usize,
+    ) {
+        let len = self.tracks.items.len();
+        if from >= len || to >= len || from == to {
+            return;
+        }
+        if self.reorder_snapshot.is_none() {
+            self.reorder_snapshot = Some(self.tracks.items.clone());
+        }
+        let item = self.tracks.items.remove(from);
+        self.tracks.items.insert(to, item);
+        let Some(core) = core.filter(|core| core.has_rpc()) else {
+            if let Some(snapshot) = self.reorder_snapshot.take() {
+                self.tracks.items = snapshot;
+            }
+            commands.push(Feedback::error(Some(i18n::t("backendUnavailable"))));
+            return;
+        };
+        self.reorder_seq = self.reorder_seq.wrapping_add(1);
+        let key = format!("cmd:reorder:{}", self.reorder_seq);
+        core.request(
+            &key,
+            "library.playlist.reorder",
+            json!({ "playlistId": self.id, "from": from, "to": to }),
+            RequestOptions::command(),
+        );
+        self.reorders.push(key);
+    }
+
+    /// 结算在途的排序命令：失败整体回滚，成功后作废本地歌单曲目缓存并回到第 1 页，
+    /// 让列表以后端顺序为准。
+    fn settle_reorder(&mut self, core: Option<&ModCore>, commands: &mut Commands) {
+        if self.reorders.is_empty() {
+            return;
+        }
+        let Some(core) = core else {
+            self.reorders.clear();
+            self.reorder_snapshot = None;
+            return;
+        };
+        let mut finished = Vec::new();
+        for (index, key) in self.reorders.iter().enumerate() {
+            if let Poll::Ready(entry) = core.poll(key) {
+                finished.push((index, entry.error.clone()));
+            }
+        }
+        for (index, error) in finished.into_iter().rev() {
+            let key = self.reorders.remove(index);
+            core.invalidate(&key);
+            match error {
+                Some(error) => {
+                    if let Some(snapshot) = self.reorder_snapshot.take() {
+                        self.tracks.items = snapshot;
+                    }
+                    self.reorders.clear();
+                    commands.push(Feedback::error(Some(&error)));
+                }
+                None => {
+                    if self.reorders.is_empty() {
+                        self.reorder_snapshot = None;
+                        core.invalidate_prefix("library.playlist.tracks");
+                        self.want_page = 1;
+                        commands.push(Feedback::success(i18n::t("playlistReordered")));
+                    }
+                }
+            }
+        }
     }
 
     /// 「保存到本地」：先新建同名歌单，再把已加载的曲目加进去。
@@ -329,6 +442,25 @@ impl PlaylistState {
             }
         }
 
+        let removable = self.provider.is_none();
+        // 只有本地歌单能拖动排序；平台歌单的顺序由平台决定。
+        let sortable = removable && self.tracks.items.len() > 1;
+        if sortable {
+            let hint_rect = Rect::new(
+                rect.x,
+                top,
+                rect.w,
+                tokens.font.xs + tokens.space.s2,
+            );
+            ctx.text_left(
+                i18n::t("reorderHint"),
+                hint_rect,
+                tokens.font.xs,
+                tokens.text_disabled,
+                None,
+            );
+            top = hint_rect.bottom();
+        }
         let body = Rect::new(rect.x, top, rect.w, (rect.bottom() - top).max(0.0));
         if body.h <= 0.0 {
             return;
@@ -345,9 +477,10 @@ impl PlaylistState {
             return;
         }
 
-        let removable = self.provider.is_none();
         let row_h = tokens.control.h;
         let rows = self.tracks.items.len() + usize::from(self.tracks.has_more);
+        let drag_from = self.drag_from;
+        let dragging = self.dragging;
         let mut scroll_state = std::mem::take(&mut self.scroll);
         let frame = scroll::scroll_view(
             ctx,
@@ -368,6 +501,11 @@ impl PlaylistState {
                         ctx.text_centered(label, row, tokens.font.sm, tokens.text_disabled);
                         continue;
                     }
+                    if dragging && drag_from == Some(index) {
+                        // 拖动中的源行只留一块占位，实际内容跟着指针画。
+                        ctx.fill(row, tokens.radius.md, tokens.active);
+                        continue;
+                    }
                     let track = &self.tracks.items[index];
                     let hit = pages::track_row(
                         ctx,
@@ -379,7 +517,8 @@ impl PlaylistState {
                         removable,
                         false,
                     );
-                    if hit.idle() {
+                    // 拖动期间整张列表都不响应点击，避免松手时误触发播放。
+                    if hit.idle() || dragging {
                         continue;
                     }
                     if hit.play {
@@ -418,7 +557,97 @@ impl PlaylistState {
         if frame.at_bottom && self.tracks.has_more && !self.tracks.loading {
             self.want_page = self.tracks.page + 1;
         }
+
+        // 拖动状态机：按下记源行，移动超过阈值进入拖动，松手落到目标行。
+        let item_rows = self.tracks.items.len();
+        if sortable && item_rows > 1 {
+            let pointer = ctx.pointer;
+            let row_at = |y: f32| -> usize {
+                (((y - body.y + frame.offset) / row_h).floor().max(0.0) as usize)
+                    .min(item_rows - 1)
+            };
+            if pointer.pressed && body.contains(pointer.x, pointer.y) {
+                let index = row_at(pointer.y);
+                let row = frame.row(index, row_h);
+                // 行尾是按钮区（移除 / 加入歌单 / 加入队列），不在那里启动拖动。
+                let buttons_left = row.right() - tokens.control.h_sm * 4.0 - tokens.space.s4;
+                if pointer.x < buttons_left {
+                    self.drag_from = Some(index);
+                    self.drag_start_y = pointer.y;
+                    self.drag_to = index;
+                    self.dragging = false;
+                }
+            }
+            if let Some(from) = self.drag_from {
+                if pointer.down {
+                    if (pointer.y - self.drag_start_y).abs() > DRAG_THRESHOLD {
+                        self.dragging = true;
+                    }
+                    if self.dragging {
+                        self.drag_to = row_at(pointer.y);
+                    }
+                } else {
+                    let to = self.drag_to;
+                    if self.dragging && to != from {
+                        self.start_reorder(core, commands, from, to);
+                    }
+                    self.reset_drag();
+                }
+            }
+        } else {
+            self.reset_drag();
+        }
+
+        // 拖动中的行跟着指针走，画在列表最上层。
+        if self.dragging {
+            if let Some(from) = self.drag_from {
+                if let Some(track) = self.tracks.items.get(from) {
+                    let row = Rect::new(
+                        body.x,
+                        (ctx.pointer.y - row_h * 0.5).clamp(body.y, body.bottom() - row_h),
+                        body.w,
+                        row_h,
+                    );
+                    ctx.clip_push(body);
+                    ctx.fill(row, tokens.radius.md, tokens.surface_3);
+                    draw_drag_text(ctx, row, from, track);
+                    ctx.clip_pop();
+                }
+            }
+        }
     }
+}
+
+/// 拖动中的浮动行：只画序号、标题与艺人，不带按钮，避免和点击混在一起。
+fn draw_drag_text(ctx: &mut UiCtx, rect: Rect, index: usize, track: &TrackItem) {
+    let tokens = *ctx.tokens;
+    let index_rect = Rect::new(rect.x + tokens.space.s2, rect.y, tokens.space.s5, rect.h);
+    ctx.text_left(
+        &format!("{}", index + 1),
+        index_rect,
+        tokens.font.xs,
+        tokens.text_disabled,
+        None,
+    );
+    let text_x = index_rect.right() + tokens.space.s2;
+    let text_w = (rect.right() - tokens.space.s3 - text_x).max(0.0);
+    let title_w = text_w * 0.5;
+    ctx.text_left(
+        track.title_or_placeholder(),
+        Rect::new(text_x, rect.y, title_w, rect.h),
+        tokens.font.md,
+        tokens.text,
+        Some(title_w),
+    );
+    let artist_x = text_x + title_w + tokens.space.s2;
+    let artist_w = (rect.right() - tokens.space.s3 - artist_x).max(0.0);
+    ctx.text_left(
+        track.artists_or_placeholder(),
+        Rect::new(artist_x, rect.y, artist_w, rect.h),
+        tokens.font.sm,
+        tokens.text_disabled,
+        Some(artist_w),
+    );
 }
 
 /// 歌手页跨帧状态。

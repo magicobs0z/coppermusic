@@ -213,8 +213,10 @@ pub fn glass_demo_list_at(
     let detail = detail.and_then(|name| match name {
         "search" => Some(DemoPage::Search),
         "playlist" => Some(DemoPage::Playlist),
+        "localplaylist" => Some(DemoPage::LocalPlaylist),
         "artist" => Some(DemoPage::Artist),
         "discover" => Some(DemoPage::Discover),
+        "square" => Some(DemoPage::Square),
         "library" => Some(DemoPage::Library),
         "settings" => Some(DemoPage::Settings),
         "login" => Some(DemoPage::Login),

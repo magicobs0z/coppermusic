@@ -173,7 +173,7 @@ pub fn draw(
 fn row_count(popover: Popover, rpc: &RpcView, queue: &QueueView) -> usize {
     match popover {
         Popover::Queue => queue.items().len(),
-        Popover::AddToPlaylist => rpc.playlists().len(),
+        Popover::AddToPlaylist => add_rows(rpc).len(),
         Popover::Quality => crate::overlay_data::QUALITIES.len(),
         Popover::Device => rpc.devices().len() + 1,
     }
@@ -379,7 +379,54 @@ fn remove_rect(row: Rect, tokens: &copper_mod_render::theme::ThemeTokens) -> Rec
     )
 }
 
-/// 加入歌单：本地歌单列表，点击即加入当前曲目。
+/// 「加入歌单」弹层的一行：分组标题 / 本地歌单 / 平台歌单 / 提示。
+#[derive(Debug, Clone, Copy)]
+enum AddRow {
+    LocalHead,
+    Local(usize),
+    LocalEmpty,
+    LocalError,
+    ProviderHead,
+    Provider(usize),
+    ProviderEmpty,
+    ProviderError,
+    ProviderLoading,
+}
+
+/// 按当前数据排出「加入歌单」弹层的行。
+///
+/// 平台歌单只有目标曲目带平台归属时才有这一段；没有归属（例如本地导入曲目）时
+/// 只列本地歌单。
+fn add_rows(rpc: &RpcView) -> Vec<AddRow> {
+    let mut rows = Vec::new();
+    if rpc.playlists_ready() {
+        if rpc.playlists().is_empty() {
+            rows.push(AddRow::LocalEmpty);
+        } else {
+            rows.push(AddRow::LocalHead);
+            rows.extend((0..rpc.playlists().len()).map(AddRow::Local));
+        }
+    } else if rpc.playlists_error().is_some() {
+        rows.push(AddRow::LocalError);
+    }
+    if !rpc.provider_playlists_key().is_empty() || rpc.provider_playlists_error().is_some() {
+        rows.push(AddRow::ProviderHead);
+        if rpc.provider_playlists_ready() {
+            if rpc.provider_playlists().is_empty() {
+                rows.push(AddRow::ProviderEmpty);
+            } else {
+                rows.extend((0..rpc.provider_playlists().len()).map(AddRow::Provider));
+            }
+        } else if rpc.provider_playlists_error().is_some() {
+            rows.push(AddRow::ProviderError);
+        } else {
+            rows.push(AddRow::ProviderLoading);
+        }
+    }
+    rows
+}
+
+/// 加入歌单：本地歌单 + 目标曲目所属平台的歌单，点击即加入。
 fn draw_add(
     ctx: &mut UiCtx,
     rect: Rect,
@@ -388,25 +435,15 @@ fn draw_add(
     intent: &mut Intent,
 ) {
     let tokens = *ctx.tokens;
-    if let Some(error) = rpc.playlists_error() {
-        draw_message(ctx, rect, i18n::t("loadFailed"), Some(error));
+    let rows = add_rows(rpc);
+    if rows.is_empty() {
+        // 两侧都还没有数据：加载中或本地歌单请求失败。
+        match rpc.playlists_error() {
+            Some(error) => draw_message(ctx, rect, i18n::t("loadFailed"), Some(error)),
+            None => draw_message(ctx, rect, i18n::t("loading"), None),
+        }
         return;
     }
-    if !rpc.playlists_ready() {
-        draw_message(ctx, rect, i18n::t("loading"), None);
-        return;
-    }
-    let items = rpc.playlists();
-    if items.is_empty() {
-        draw_message(
-            ctx,
-            rect,
-            i18n::t("noLocalPlaylists"),
-            Some(i18n::t("noLocalPlaylistsHint")),
-        );
-        return;
-    }
-    let rows = items.len();
     let row_h = tokens.control.h;
     let mut scroll_state = std::mem::take(&mut state.add_scroll);
     scroll::scroll_view(
@@ -414,42 +451,108 @@ fn draw_add(
         ID_ADD_LIST,
         rect,
         &mut scroll_state,
-        rows,
+        rows.len(),
         row_h,
         |ctx, frame| {
-            for index in frame.first..frame.end.min(rows) {
-                let Some(item) = items.get(index) else {
-                    break;
-                };
+            for index in frame.first..frame.end.min(rows.len()) {
                 let row = frame.row(index, row_h);
-                let interaction = ctx.interact(ID_ADD_LIST.child(index as u64), row);
-                if interaction.hovered {
-                    ctx.fill(row, tokens.radius.md, tokens.hover);
-                }
-                let count = i18n::t_with("trackCount", &[("count", &item.track_count.to_string())]);
-                let count_w = ctx.text.measure(&count, tokens.font.xs).width;
-                ctx.text_right(
-                    &count,
-                    Rect::new(row.right() - count_w - tokens.space.s2, row.y, count_w, row.h),
-                    tokens.font.xs,
-                    tokens.text_disabled,
-                );
-                let name_w = (row.w - count_w - tokens.space.s4).max(0.0);
-                ctx.text_left(
-                    &item.name,
-                    Rect::new(row.x + tokens.space.s2, row.y, name_w, row.h),
-                    tokens.font.md,
-                    tokens.text,
-                    Some(name_w),
-                );
-                if interaction.clicked {
-                    intent.add_to_playlist = Some((item.id.clone(), item.name.clone()));
-                    intent.popover_toggle = Some(Popover::AddToPlaylist);
+                match rows[index] {
+                    AddRow::LocalHead => draw_add_head(ctx, row, i18n::t("localPlaylists")),
+                    AddRow::ProviderHead => draw_add_head(ctx, row, i18n::t("providerPlaylists")),
+                    AddRow::LocalEmpty => draw_add_note(ctx, row, i18n::t("noLocalPlaylists")),
+                    AddRow::LocalError => draw_add_note(
+                        ctx,
+                        row,
+                        rpc.playlists_error().unwrap_or(i18n::t("loadFailed")),
+                    ),
+                    AddRow::ProviderEmpty => {
+                        draw_add_note(ctx, row, i18n::t("providerPlaylistsEmpty"))
+                    }
+                    AddRow::ProviderError => draw_add_note(
+                        ctx,
+                        row,
+                        rpc.provider_playlists_error()
+                            .unwrap_or(i18n::t("loadFailed")),
+                    ),
+                    AddRow::ProviderLoading => draw_add_note(ctx, row, i18n::t("loading")),
+                    AddRow::Local(item) => {
+                        let Some(playlist) = rpc.playlists().get(item) else {
+                            continue;
+                        };
+                        if draw_add_item(ctx, index, row, &playlist.name, playlist.track_count) {
+                            intent.add_to_playlist =
+                                Some((playlist.id.clone(), playlist.name.clone()));
+                            intent.popover_toggle = Some(Popover::AddToPlaylist);
+                        }
+                    }
+                    AddRow::Provider(item) => {
+                        let Some(playlist) = rpc.provider_playlists().get(item) else {
+                            continue;
+                        };
+                        if draw_add_item(ctx, index, row, &playlist.name, playlist.track_count) {
+                            intent.add_to_provider = Some((
+                                rpc.provider_playlists_key().to_owned(),
+                                playlist.id.clone(),
+                                playlist.name.clone(),
+                            ));
+                            intent.popover_toggle = Some(Popover::AddToPlaylist);
+                        }
+                    }
                 }
             }
         },
     );
     state.add_scroll = scroll_state;
+}
+
+/// 分组标题行。
+fn draw_add_head(ctx: &mut UiCtx, rect: Rect, title: &str) {
+    let tokens = *ctx.tokens;
+    ctx.text_left(
+        title,
+        Rect::new(rect.x + tokens.space.s2, rect.y, rect.w - tokens.space.s4, rect.h),
+        tokens.font.xs,
+        tokens.text_secondary,
+        None,
+    );
+}
+
+/// 提示行（空列表 / 出错 / 加载中）。
+fn draw_add_note(ctx: &mut UiCtx, rect: Rect, text: &str) {
+    let tokens = *ctx.tokens;
+    ctx.text_left(
+        text,
+        Rect::new(rect.x + tokens.space.s2, rect.y, rect.w - tokens.space.s4, rect.h),
+        tokens.font.sm,
+        tokens.text_secondary,
+        Some(rect.w - tokens.space.s4),
+    );
+}
+
+/// 歌单行：名称 + 曲目数；返回是否被点击。
+fn draw_add_item(ctx: &mut UiCtx, index: usize, rect: Rect, name: &str, count: u64) -> bool {
+    let tokens = *ctx.tokens;
+    let interaction = ctx.interact(ID_ADD_LIST.child(index as u64), rect);
+    if interaction.hovered {
+        ctx.fill(rect, tokens.radius.md, tokens.hover);
+    }
+    let count = i18n::t_with("trackCount", &[("count", &count.to_string())]);
+    let count_w = ctx.text.measure(&count, tokens.font.xs).width;
+    ctx.text_right(
+        &count,
+        Rect::new(rect.right() - count_w - tokens.space.s2, rect.y, count_w, rect.h),
+        tokens.font.xs,
+        tokens.text_disabled,
+    );
+    let name_w = (rect.w - count_w - tokens.space.s4).max(0.0);
+    ctx.text_left(
+        name,
+        Rect::new(rect.x + tokens.space.s2, rect.y, name_w, rect.h),
+        tokens.font.md,
+        tokens.text,
+        Some(name_w),
+    );
+    interaction.clicked
 }
 
 /// 音质：五档单选。
@@ -650,5 +753,38 @@ fn draw_message(ctx: &mut UiCtx, rect: Rect, title: &str, detail: Option<&str>) 
             tokens.font.xs,
             tokens.text_disabled,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 目标曲目有平台归属时才出现平台歌单分组；请求出错时分组仍在，下面跟一行错误。
+    #[test]
+    fn add_rows_sections_follow_available_data() {
+        let mut rpc = RpcView::default();
+        // 本地歌单还在加载、目标曲目没有平台归属：一行都没有，弹层显示加载中。
+        assert!(add_rows(&rpc).is_empty());
+
+        rpc.set_provider_playlists_for_test(Vec::new(), true, None, "wy");
+        let rows = add_rows(&rpc);
+        assert!(matches!(
+            rows.as_slice(),
+            [AddRow::ProviderHead, AddRow::ProviderEmpty]
+        ));
+
+        // 平台请求出错：分组仍在，下面跟一行错误。
+        rpc.set_provider_playlists_for_test(
+            Vec::new(),
+            false,
+            Some("登录后才能查看".to_owned()),
+            "",
+        );
+        let rows = add_rows(&rpc);
+        assert!(matches!(
+            rows.as_slice(),
+            [AddRow::ProviderHead, AddRow::ProviderError]
+        ));
     }
 }

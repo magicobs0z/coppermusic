@@ -435,6 +435,11 @@ impl Commands {
         }
     }
 
+    /// 推一条反馈（页面自己发的命令结算后用，例如排序失败回滚）。
+    pub fn push(&mut self, feedback: Feedback) {
+        self.feedback.push(feedback);
+    }
+
     pub fn is_busy(&self) -> bool {
         !self.pending.is_empty()
     }
@@ -611,6 +616,47 @@ pub fn parse_playlist_bundle(value: &Value) -> (Option<CatalogPlaylist>, PageRes
         .map(parse_track_page)
         .unwrap_or_else(|| PageResult::new(Vec::new(), false));
     (playlist, tracks)
+}
+
+/// 一条「id + 名称」（歌单广场的排序项与标签）。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct IdName {
+    pub id: String,
+    pub name: String,
+}
+
+/// 解析 `{sorts}` / `{tags}` 这类 `IdName` 数组。
+pub fn parse_id_names(value: &Value, key: &str) -> Vec<IdName> {
+    value
+        .get(key)
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    let id = item.get("id").and_then(Value::as_str)?.to_owned();
+                    let name = item
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned();
+                    Some(IdName { id, name })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// 解析 `catalog.playlistSquare` 的 `{sorts, tags, items, hasMore}`。
+pub fn parse_playlist_square(value: &Value) -> PageResult<CatalogPlaylist> {
+    PageResult::new(
+        value
+            .get("items")
+            .and_then(Value::as_array)
+            .map(|items| items.iter().filter_map(parse_playlist).collect())
+            .unwrap_or_default(),
+        bool_of(value, "hasMore", false),
+    )
 }
 
 /// 解析 `catalog.leaderboards` 的 `{boards}`。
@@ -893,6 +939,28 @@ pub fn demo_catalog_playlists(count: usize) -> Vec<CatalogPlaylist> {
         .collect()
 }
 
+/// 没有后端时的占位歌单广场排序项。
+pub fn demo_square_sorts() -> Vec<IdName> {
+    [("hot", "最热"), ("new", "最新"), ("trend", "上升")]
+        .iter()
+        .map(|(id, name)| IdName {
+            id: (*id).to_owned(),
+            name: (*name).to_owned(),
+        })
+        .collect()
+}
+
+/// 没有后端时的占位歌单广场标签。
+pub fn demo_square_tags() -> Vec<IdName> {
+    [("pop", "流行"), ("rock", "摇滚"), ("folk", "民谣"), ("ost", "影视")]
+        .iter()
+        .map(|(id, name)| IdName {
+            id: (*id).to_owned(),
+            name: (*name).to_owned(),
+        })
+        .collect()
+}
+
 /// 独立验证程序的占位封面地址：环境变量 `COPPER_DEMO_COVER` 给了地址就都用它，
 /// 用来在没有后端的环境里自检封面流（拉取 → 解码 → 图集 → 绘制）。
 pub fn demo_cover_url() -> String {
@@ -1165,6 +1233,26 @@ mod tests {
         assert_eq!(items[0].label, "网易云");
         assert!(items[0].logged_in);
         assert_eq!(items[0].nickname, "铜傀儡");
+    }
+
+    #[test]
+    fn parse_playlist_square_reads_sorts_tags_and_items() {
+        let value = json!({
+            "sorts": [{ "id": "hot", "name": "最热" }],
+            "tags": [{ "id": "pop", "name": "流行" }, { "name": "缺 id" }],
+            "items": [{ "id": "wy:pl1", "provider": "wy", "name": "夜航精选", "trackCount": 2 }],
+            "hasMore": true
+        });
+        let page = parse_playlist_square(&value);
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].name, "夜航精选");
+        assert!(page.has_more);
+        assert_eq!(parse_id_names(&value, "sorts")[0].id, "hot");
+        // 缺 id 的标签直接丢掉，不会变成空 id 的假选项。
+        let tags = parse_id_names(&value, "tags");
+        assert_eq!(tags.len(), 1);
+        assert_eq!(tags[0].name, "流行");
+        assert!(parse_id_names(&value, "missing").is_empty());
     }
 
     #[test]
