@@ -191,5 +191,16 @@
   "playlistCreated": "已新建歌单",
   "playlistRenamed": "已重命名",
   "playlistDeleted": "已删除歌单",
-  "historyCleared": "已清空播放记录"
+  "historyCleared": "已清空播放记录",
+  "settingsAbout": "关于",
+  "autoPlay": "自动播放",
+  "cacheUsage": "占用",
+  "cacheLimit": "缓存上限",
+  "cacheClear": "清理",
+  "accountManage": "管理账号",
+  "settingsSaved": "设置已保存",
+  "cacheCleared": "缓存已清理",
+  "loginFailed": "登录失败",
+  "loginUnsupported": "没有支持登录的音源",
+  "vipBadge": "会员"
 }

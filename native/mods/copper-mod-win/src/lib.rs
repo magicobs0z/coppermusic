@@ -33,13 +33,19 @@ mod page_discover;
 #[cfg(windows)]
 mod page_library;
 #[cfg(windows)]
+mod page_login;
+#[cfg(windows)]
 mod page_search;
+#[cfg(windows)]
+mod page_settings;
 #[cfg(windows)]
 mod pages;
 #[cfg(windows)]
 mod player_bar;
 #[cfg(windows)]
 mod popovers;
+#[cfg(windows)]
+mod qr;
 #[cfg(windows)]
 mod sidebar;
 #[cfg(windows)]
@@ -208,6 +214,8 @@ pub fn glass_demo_list_at(
         "artist" => Some(DemoPage::Artist),
         "discover" => Some(DemoPage::Discover),
         "library" => Some(DemoPage::Library),
+        "settings" => Some(DemoPage::Settings),
+        "login" => Some(DemoPage::Login),
         _ => None,
     });
     overlay::build_at(

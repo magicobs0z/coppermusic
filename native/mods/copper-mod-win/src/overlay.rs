@@ -22,8 +22,10 @@ use crate::overlay_data::{
 use crate::page_detail::{ArtistState, PlaylistState};
 use crate::page_discover::{self, DiscoverState};
 use crate::page_library::{self, LibraryState};
+use crate::page_login::{self, LoginState};
 use crate::page_search::{self, SearchState};
-use crate::pages::{self, Nav, Page};
+use crate::page_settings::{self, SettingsState};
+use crate::pages::{Nav, Page};
 use crate::player_bar::{self, BarAnchors, PlayBar};
 use crate::popovers::{self, Popovers};
 use crate::sidebar::{self, Sidebar};
@@ -49,7 +51,7 @@ const RAIL_WIDTH: f32 = 176.0;
 const SPECTRUM_BARS: usize = 24;
 const LAYOUT_FILE: &str = "ui-layout.json";
 /// 侧栏里「调整位置」是最后一项。
-const NAV_ADJUST: usize = 3;
+const NAV_ADJUST: usize = 4;
 
 const ID_SHELL: WidgetId = WidgetId::new(2);
 const ID_MAIN_PAGE: WidgetId = WidgetId::new(3);
@@ -116,6 +118,8 @@ pub enum DemoPage {
     Artist,
     Discover,
     Library,
+    Settings,
+    Login,
 }
 
 /// 独立验证程序要强制呈现的场景。
@@ -140,6 +144,8 @@ struct Pages {
     artist: ArtistState,
     discover: DiscoverState,
     library: LibraryState,
+    settings: SettingsState,
+    login: LoginState,
     providers: ProvidersState,
     sidebar: Sidebar,
     commands: Commands,
@@ -156,6 +162,8 @@ impl Default for Pages {
             artist: ArtistState::default(),
             discover: DiscoverState::default(),
             library: LibraryState::default(),
+            settings: SettingsState::default(),
+            login: LoginState::default(),
             providers: ProvidersState::default(),
             sidebar: Sidebar::default(),
             commands: Commands::default(),
@@ -295,6 +303,18 @@ fn build_with(
     overlay.pages.providers.update(core);
     overlay.pages.discover.update(core, &overlay.pages.providers);
     overlay.pages.library.update(core);
+    overlay.pages.settings.update(core);
+    overlay
+        .pages
+        .login
+        .update(core, &overlay.pages.providers, dt);
+    if let Some(text) = overlay.pages.login.take_toast() {
+        overlay.toast = Some(Toast::new(
+            i18n::t(text),
+            toast::ToastKind::Success,
+            time,
+        ));
+    }
     // 侧栏常驻「我的歌单」：命中缓存时不会重复请求。
     overlay.rpc.request_playlists(core);
 
@@ -334,6 +354,14 @@ fn build_with(
                 DemoPage::Library => {
                     overlay.pages.page = Page::Library;
                     overlay.nav = 2;
+                }
+                DemoPage::Settings => {
+                    overlay.pages.page = Page::Settings;
+                    overlay.nav = 3;
+                }
+                DemoPage::Login => {
+                    overlay.pages.page = Page::Login;
+                    overlay.pages.login.demo_session();
                 }
             }
         }
@@ -517,6 +545,10 @@ fn build_with(
     }
     // 侧栏的搜索框与歌单列表也会提出导航请求：与页面请求一起落地。
     apply_nav(&mut overlay.pages, &mut overlay.rpc, &mut next_popover);
+    // 离开登录页时结束二维码会话，避免后台继续轮询。
+    if overlay.pages.page != Page::Login && overlay.pages.login.provider.is_some() {
+        overlay.pages.login.cancel(core);
+    }
     overlay.mode = next_mode;
     overlay.popover = next_popover;
     overlay.popover_rect = popover_rect;
@@ -708,6 +740,20 @@ fn draw_shell<'a>(
         let style = ctx.tokens.glass_sidebar;
         if sidebar_rect.w > 0.0 && sidebar_rect.h > 0.0 {
             shell::glass_inset(ctx, sidebar_rect, style, 1.0, |ctx, inner| {
+                let account = pages
+                    .login
+                    .status
+                    .value()
+                    .and_then(|items| items.iter().find(|item| item.logged_in));
+                let account_label = account
+                    .map(|item| {
+                        if item.nickname.is_empty() {
+                            item.label.clone()
+                        } else {
+                            item.nickname.clone()
+                        }
+                    })
+                    .unwrap_or_else(|| i18n::t("loggedOut").to_owned());
                 let hit = sidebar::draw(
                     ctx,
                     inner,
@@ -717,10 +763,15 @@ fn draw_shell<'a>(
                     rpc.playlists(),
                     rpc.playlists_ready(),
                     rpc.playlists_error(),
+                    &account_label,
+                    account.is_some(),
                 );
                 if let Some(index) = hit.nav {
                     changed = true;
                     pages.nav.page = Some(nav_page(index));
+                }
+                if hit.account {
+                    pages.nav.page = Some(Page::Login);
                 }
                 if let Some((id, name, count)) = hit.playlist {
                     pages.nav.playlist = Some((None, id, name, count));
@@ -762,6 +813,7 @@ fn nav_page(index: usize) -> Page {
     match index {
         1 => Page::Discover,
         2 => Page::Library,
+        3 => Page::Settings,
         _ => Page::NowPlaying,
     }
 }
@@ -827,9 +879,23 @@ fn draw_page(
             &mut pages.nav,
             &data.track_id,
         ),
-        Page::Settings | Page::Login => {
-            pages::message(ctx, rect, i18n::t("comingSoon"), None)
-        }
+        Page::Settings => page_settings::draw(
+            ctx,
+            rect,
+            core,
+            &mut pages.settings,
+            &mut pages.commands,
+            &mut pages.nav,
+        ),
+        Page::Login => page_login::draw(
+            ctx,
+            rect,
+            core,
+            &mut pages.login,
+            &pages.providers,
+            &mut pages.commands,
+            &mut pages.nav,
+        ),
     }
 }
 

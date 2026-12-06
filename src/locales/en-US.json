@@ -191,5 +191,16 @@
   "playlistCreated": "Playlist created",
   "playlistRenamed": "Playlist renamed",
   "playlistDeleted": "Playlist deleted",
-  "historyCleared": "Play history cleared"
+  "historyCleared": "Play history cleared",
+  "settingsAbout": "About",
+  "autoPlay": "Auto play",
+  "cacheUsage": "Usage",
+  "cacheLimit": "Cache limit",
+  "cacheClear": "Clear",
+  "accountManage": "Manage account",
+  "settingsSaved": "Settings saved",
+  "cacheCleared": "Cache cleared",
+  "loginFailed": "Login failed",
+  "loginUnsupported": "No source supports login",
+  "vipBadge": "VIP"
 }

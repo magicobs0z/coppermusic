@@ -488,6 +488,32 @@ impl ProvidersState {
     }
 }
 
+/// 后端信息（`system.hello`）。
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct HelloInfo {
+    pub backend_version: String,
+    pub rpc_version: String,
+    pub platform: String,
+}
+
+/// 字节数格式化（缓存占用 / 上限）。
+pub fn format_bytes(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit + 1 < UNITS.len() {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{} {}", bytes, UNITS[0])
+    } else if value >= 10.0 {
+        format!("{:.0} {}", value, UNITS[unit])
+    } else {
+        format!("{:.1} {}", value, UNITS[unit])
+    }
+}
+
 // ------------------------------------------------------------------ 解析
 
 fn text_of(value: &Value, key: &str) -> String {
@@ -712,6 +738,15 @@ pub fn parse_providers(value: &Value) -> Vec<ProviderInfo> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// 解析 `system.hello` 的版本信息。
+pub fn parse_hello(value: &Value) -> HelloInfo {
+    HelloInfo {
+        backend_version: text_of(value, "backendVersion"),
+        rpc_version: text_of(value, "rpcVersion"),
+        platform: text_of(value, "platform"),
+    }
 }
 
 /// 解析 `settings.get`。

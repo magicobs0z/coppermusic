@@ -12,6 +12,7 @@ use copper_mod_render::Rect;
 
 const ID_NAV: WidgetId = WidgetId::new(600);
 const ID_PLAYLISTS: WidgetId = WidgetId::new(601);
+const ID_ACCOUNT: WidgetId = WidgetId::new(602);
 
 /// 侧栏跨帧状态。
 #[derive(Debug, Default)]
@@ -34,14 +35,17 @@ pub struct SidebarHit {
     pub copy: Option<String>,
     /// 需要从剪贴板读文本。
     pub paste: bool,
+    /// 点了底部账号入口。
+    pub account: bool,
 }
 
 /// 侧栏导航项：图标 + 文案。最后一项是「调整位置」（只切模式，不换页面）。
-pub fn nav_items() -> [(Icon, &'static str); 4] {
+pub fn nav_items() -> [(Icon, &'static str); 5] {
     [
         (Icon::Disc3, i18n::t("tabPlaying")),
         (Icon::Compass, i18n::t("tabDiscover")),
         (Icon::Library, i18n::t("tabLibrary")),
+        (Icon::Settings, i18n::t("tabSettings")),
         (Icon::Move, i18n::t("adjustPosition")),
     ]
 }
@@ -63,12 +67,22 @@ pub fn draw(
     playlists: &[PlaylistItem],
     playlists_ready: bool,
     playlists_error: Option<&str>,
+    account_label: &str,
+    account_logged: bool,
 ) -> SidebarHit {
     let tokens = *ctx.tokens;
     let mut hit = SidebarHit::default();
     if rect.w <= 0.0 || rect.h <= 0.0 {
         return hit;
     }
+
+    // 底部账号入口先占位，列表只在它上方展开。
+    let account = Rect::new(
+        rect.x,
+        rect.bottom() - tokens.control.h,
+        rect.w,
+        tokens.control.h,
+    );
 
     // 搜索框。
     let keys = ctx.keys;
@@ -109,7 +123,8 @@ pub fn draw(
     // 我的歌单。
     let mut top = nav_rect.bottom() + tokens.space.s3;
     let label_h = tokens.font.sm + tokens.space.s1;
-    if top + label_h > rect.bottom() {
+    if top + label_h > account.y {
+        draw_account(ctx, account, account_label, account_logged, &mut hit);
         return hit;
     }
     ctx.text_left(
@@ -121,8 +136,14 @@ pub fn draw(
     );
     top += label_h + tokens.space.s1;
 
-    let body = Rect::new(rect.x, top, rect.w, (rect.bottom() - top).max(0.0));
+    let body = Rect::new(
+        rect.x,
+        top,
+        rect.w,
+        (account.y - tokens.space.s2 - top).max(0.0),
+    );
     if body.h <= 0.0 {
+        draw_account(ctx, account, account_label, account_logged, &mut hit);
         return hit;
     }
     if let Some(error) = playlists_error {
@@ -134,6 +155,7 @@ pub fn draw(
             Some(body.w),
         );
         let _ = error;
+        draw_account(ctx, account, account_label, account_logged, &mut hit);
         return hit;
     }
     if !playlists_ready {
@@ -144,6 +166,7 @@ pub fn draw(
             tokens.text_disabled,
             Some(body.w),
         );
+        draw_account(ctx, account, account_label, account_logged, &mut hit);
         return hit;
     }
     if playlists.is_empty() {
@@ -154,6 +177,7 @@ pub fn draw(
             tokens.text_disabled,
             Some(body.w),
         );
+        draw_account(ctx, account, account_label, account_logged, &mut hit);
         return hit;
     }
 
@@ -206,5 +230,56 @@ pub fn draw(
         },
     );
     state.playlists_scroll = scroll_state;
+    draw_account(ctx, account, account_label, account_logged, &mut hit);
     hit
+}
+
+/// 底部账号入口：图标 + 状态文案，点击进登录页。
+fn draw_account(
+    ctx: &mut UiCtx,
+    rect: Rect,
+    label: &str,
+    logged: bool,
+    hit: &mut SidebarHit,
+) {
+    let tokens = *ctx.tokens;
+    let state = ctx.interact(ID_ACCOUNT, rect);
+    if state.hovered {
+        ctx.fill(rect, tokens.radius.full, tokens.hover);
+    }
+    let size = tokens.font.md;
+    ctx.icon(
+        Icon::User,
+        Rect::new(
+            rect.x + tokens.space.s3,
+            rect.y + (rect.h - size) * 0.5,
+            size,
+            size,
+        ),
+        if logged {
+            tokens.accent
+        } else {
+            tokens.text_secondary
+        },
+    );
+    let text_rect = Rect::new(
+        rect.x + tokens.space.s3 + size + tokens.space.s2,
+        rect.y,
+        (rect.w - size - tokens.space.s5).max(0.0),
+        rect.h,
+    );
+    ctx.text_left(
+        label,
+        text_rect,
+        tokens.font.sm,
+        if logged {
+            tokens.text
+        } else {
+            tokens.text_secondary
+        },
+        Some(text_rect.w),
+    );
+    if state.clicked {
+        hit.account = true;
+    }
 }

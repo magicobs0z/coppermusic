@@ -23,6 +23,8 @@ fn start() {
             core.spawn_ws_poller();
             // 目录 / 资料库 / 队列写操作走异步 RPC 通道，渲染线程只读缓存。
             core.spawn_rpc();
+            // 登录二维码的图片形式在后台线程用 WIC 解码。
+            crate::qr::start();
             let _ = CORE.set(core);
         }
         Err(error) => {

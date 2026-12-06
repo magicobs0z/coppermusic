@@ -50,6 +50,9 @@ struct Gpu {
     depth: ID3D11DepthStencilState,
     cover_srv: Option<ID3D11ShaderResourceView>,
     cover_hash: u64,
+    /// 第二张贴图（索引 1）：登录二维码的图片形式。
+    extra_srv: Option<ID3D11ShaderResourceView>,
+    extra_hash: u64,
     /// 文本图集（0 号纹理的 R8 覆盖率）。
     atlas_srv: Option<ID3D11ShaderResourceView>,
     backdrop: Option<Backdrop>,
@@ -528,6 +531,8 @@ impl Gpu {
             depth,
             cover_srv: None,
             cover_hash: 0,
+            extra_srv: None,
+            extra_hash: 0,
             atlas_srv: None,
             backdrop: None,
             vertices: Vec::with_capacity(MAX_VERTICES),
@@ -575,6 +580,7 @@ impl Gpu {
         if let (None, Some(core)) = (provided, core) {
             self.update_cover(core)?;
         }
+        self.update_extra()?;
         self.sync_atlas()?;
         self.vertices.clear();
         self.indices.clear();
@@ -785,7 +791,14 @@ impl Gpu {
         };
         self.context.PSSetShader(shader, None);
         let srv = match batch.kind {
-            BatchKind::Image => self.cover_srv.clone(),
+            // 索引 1 是登录二维码的图片形式，其余走封面贴图。
+            BatchKind::Image => {
+                if batch.texture == 1 {
+                    self.extra_srv.clone()
+                } else {
+                    self.cover_srv.clone()
+                }
+            }
             BatchKind::Text => self.atlas_srv.clone(),
             BatchKind::Blur => None,
             BatchKind::Ui => None,
@@ -845,8 +858,7 @@ impl Gpu {
         Ok(())
     }
 
-    unsafe fn update_cover(&mut self, core: &ModCore) -> Result<(), String> {
-        let Some(cover) = core.cover() else {
+    unsafe fn update_cover(&mut self, core: &ModCore) -> Result<(), String> {        let Some(cover) = core.cover() else {
             return Ok(());
         };
         let (hash, image) = cover.as_ref();
@@ -884,6 +896,50 @@ impl Gpu {
             .map_err(|error| format!("CreateShaderResourceView(cover): {error}"))?;
         self.cover_srv = srv;
         self.cover_hash = *hash;
+        Ok(())
+    }
+
+    /// 第二张贴图（索引 1）：登录二维码的图片形式。内容由 `qr` 模块提供。
+    unsafe fn update_extra(&mut self) -> Result<(), String> {
+        let Some((id, image)) = crate::qr::current_image() else {
+            self.extra_srv = None;
+            self.extra_hash = 0;
+            return Ok(());
+        };
+        if id == self.extra_hash && self.extra_srv.is_some() {
+            return Ok(());
+        }
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: image.width,
+            Height: image.height,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_IMMUTABLE,
+            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        let data = D3D11_SUBRESOURCE_DATA {
+            pSysMem: image.bgra.as_ptr() as *const c_void,
+            SysMemPitch: image.stride,
+            SysMemSlicePitch: image.stride * image.height,
+        };
+        let mut texture: Option<ID3D11Texture2D> = None;
+        self.device
+            .CreateTexture2D(&desc, Some(&data), Some(&mut texture))
+            .map_err(|error| format!("CreateTexture2D(extra): {error}"))?;
+        let texture = texture.ok_or("CreateTexture2D 未返回纹理")?;
+        let mut srv = None;
+        self.device
+            .CreateShaderResourceView(&texture, None, Some(&mut srv))
+            .map_err(|error| format!("CreateShaderResourceView(extra): {error}"))?;
+        self.extra_srv = srv;
+        self.extra_hash = id;
         Ok(())
     }
 
