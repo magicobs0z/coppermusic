@@ -38,10 +38,33 @@ const ICON_NAMES = [
   "plus",
   "chevron-down",
   "chevron-up",
+  "search",
+  "compass",
+  "library",
+  "user",
+  "qr-code",
+  "sliders-horizontal",
+  "speaker",
+  "arrow-left",
+  "chevron-right",
+  "chevron-left",
+  "pencil",
+  "log-out",
+  "refresh-cw",
+  "loader",
+  "circle-alert",
+  "clock",
+  "list-plus",
+  "inbox",
+  "mic-vocal",
+  "heart-filled",
 ];
 
 /** 需要同时输出填充多边形的图标。 */
-const FILL_ICONS = new Set(["play", "pause", "skip-back", "skip-forward", "heart"]);
+const FILL_ICONS = new Set(["play", "pause", "skip-back", "skip-forward"]);
+
+/** 实心变体：几何来自同一个 Lucide 图标，只是把闭合轮廓同时输出为填充多边形。 */
+const VARIANTS = { "heart-filled": "heart" };
 
 const CURVE_SEGMENTS = 16;
 const ARC_SEGMENTS = 16;
@@ -578,9 +601,11 @@ function polygonArea(points) {
 }
 
 function buildIcon(name) {
-  const loaded = loadIcon(name);
-  if (loaded === null) throw new Error(`图标数据缺失：${name}`);
+  const source = VARIANTS[name] ?? name;
+  const loaded = loadIcon(source);
+  if (loaded === null) throw new Error(`图标数据缺失：${source}`);
   const { data, resolvedFrom } = loaded;
+  const wantFill = FILL_ICONS.has(source) || name in VARIANTS;
 
   const strokes = [];
   const fills = [];
@@ -596,7 +621,7 @@ function buildIcon(name) {
         samePoint(subpath.points[0], subpath.points[subpath.points.length - 1], CLOSE_EPSILON);
       if (closed) points[points.length - 1] = [points[0][0], points[0][1]];
       strokes.push({ points, closed });
-      if (FILL_ICONS.has(name) && closed) {
+      if (wantFill && closed) {
         fills.push(points.slice(0, points.length - 1));
       }
     }

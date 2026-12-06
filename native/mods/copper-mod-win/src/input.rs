@@ -1,14 +1,18 @@
-//! 鼠标输入：低层钩子采集指针状态，渲染线程换算成覆盖层坐标。
+//! 鼠标与键盘输入：低层钩子采集，渲染线程换算成覆盖层坐标与按键事件。
 //!
-//! 钩子只记录屏幕坐标与按键边沿；「指针是否落在组件上」由渲染线程按每帧登记的
-//! 命中区域判定，再通过 [`set_pointer_over_ui`] 回传，钩子在按键事件上据此吞掉
-//! 输入，避免点覆盖层时游戏也收到点击。
+//! 钩子只记录屏幕坐标、按键边沿与按键码；「指针是否落在组件上」「哪个控件持有
+//! 键盘焦点」由渲染线程按每帧登记的命中区域判定，再通过 [`set_pointer_over_ui`]
+//! 与 [`set_text_focus`] 回传，钩子据此吞掉输入，避免操作覆盖层时游戏也收到输入。
+//!
+//! 按键成对处理：被吞掉的按下事件，其松开事件也必须吞掉（反之亦然），
+//! 否则游戏侧的按键状态会错位，后续事件被系统判成重复按下而丢弃。
 
-use copper_mod_render::components::Pointer;
+use copper_mod_render::components::{Key, KeyEvent};
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-/// 钩子线程看到的原始状态（屏幕坐标）。
+/// 钩子线程看到的原始指针状态（屏幕坐标）。
 #[derive(Debug, Clone, Copy, Default)]
 struct Raw {
     screen_x: i32,
@@ -25,14 +29,39 @@ static RAW: OnceLock<Mutex<Raw>> = OnceLock::new();
 static OVER_UI: AtomicBool = AtomicBool::new(false);
 /// 本次按下是否被覆盖层吞掉；松开时据此决定是否一起吞掉。
 static SWALLOW_BUTTON: AtomicBool = AtomicBool::new(false);
+/// 是否有输入框持有键盘焦点：焦点在时吞掉按键。
+static TEXT_FOCUS: AtomicBool = AtomicBool::new(false);
+/// 本帧待处理的按键事件。
+static KEYS: OnceLock<Mutex<Vec<KeyEvent>>> = OnceLock::new();
+/// 已被吞掉按下事件的虚拟键：其松开事件也要吞掉。
+static SWALLOWED_KEYS: OnceLock<Mutex<HashSet<u32>>> = OnceLock::new();
 
 fn raw() -> &'static Mutex<Raw> {
     RAW.get_or_init(|| Mutex::new(Raw::default()))
 }
 
+fn keys() -> &'static Mutex<Vec<KeyEvent>> {
+    KEYS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn swallowed_keys() -> &'static Mutex<HashSet<u32>> {
+    SWALLOWED_KEYS.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
 /// 渲染线程每帧回传：指针是否落在某个组件上。
 pub fn set_pointer_over_ui(over: bool) {
     OVER_UI.store(over, Ordering::Release);
+}
+
+/// 渲染线程每帧回传：是否有输入框持有键盘焦点。
+pub fn set_text_focus(focused: bool) {
+    TEXT_FOCUS.store(focused, Ordering::Release);
+}
+
+/// 取走本帧累积的按键事件。
+pub fn take_keys() -> Vec<KeyEvent> {
+    let mut queue = keys().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    std::mem::take(&mut *queue)
 }
 
 /// 启动钩子线程；失败时覆盖层保持不可交互（仍可显示）。
@@ -44,7 +73,7 @@ pub fn start() {
 }
 
 /// 换算成覆盖层坐标的指针快照。指针不在游戏窗口内时返回 `None`。
-pub fn pointer(overlay_width: f32, overlay_height: f32) -> Option<Pointer> {
+pub fn pointer(overlay_width: f32, overlay_height: f32) -> Option<copper_mod_render::components::Pointer> {
     use windows::Win32::Foundation::POINT;
     use windows::Win32::Graphics::Gdi::ScreenToClient;
     use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, WindowFromPoint};
@@ -73,7 +102,7 @@ pub fn pointer(overlay_width: f32, overlay_height: f32) -> Option<Pointer> {
         }
         let x = point.x as f32 * overlay_width / client_width;
         let y = point.y as f32 * overlay_height / client_height;
-        Some(Pointer {
+        Some(copper_mod_render::components::Pointer {
             x,
             y,
             down: state.down,
@@ -96,7 +125,7 @@ fn hook_thread() {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetMessageW, SetWindowsHookExW, UnhookWindowsHookEx, MSG, WH_MOUSE_LL,
+        GetMessageW, SetWindowsHookExW, UnhookWindowsHookEx, MSG, WH_KEYBOARD_LL, WH_MOUSE_LL,
     };
 
     unsafe {
@@ -104,21 +133,33 @@ fn hook_thread() {
             Ok(module) => module,
             Err(_) => return,
         };
-        let hook = SetWindowsHookExW(WH_MOUSE_LL, Some(hook_proc), module, 0);
-        let Ok(hook) = hook else {
-            crate::diag::log("输入：SetWindowsHookExW 失败，覆盖层不可拖动");
+        let mouse = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook_proc), module, 0);
+        let keyboard = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook_proc), module, 0);
+        match mouse {
+            Ok(_) => crate::diag::log("输入：鼠标钩子已安装"),
+            Err(_) => crate::diag::log("输入：鼠标钩子安装失败，覆盖层不可拖动"),
+        }
+        match keyboard {
+            Ok(_) => crate::diag::log("输入：键盘钩子已安装"),
+            Err(_) => crate::diag::log("输入：键盘钩子安装失败，无法输入文本"),
+        }
+        if mouse.is_err() && keyboard.is_err() {
             return;
-        };
-        crate::diag::log("输入：鼠标钩子已安装");
+        }
         let mut message = MSG::default();
         while GetMessageW(&mut message, HWND::default(), 0, 0).as_bool() {
             // 低层钩子只需要消息循环活着；事件在 hook_proc 里处理。
         }
-        let _ = UnhookWindowsHookEx(hook);
+        if let Ok(hook) = mouse {
+            let _ = UnhookWindowsHookEx(hook);
+        }
+        if let Ok(hook) = keyboard {
+            let _ = UnhookWindowsHookEx(hook);
+        }
     }
 }
 
-unsafe extern "system" fn hook_proc(
+unsafe extern "system" fn mouse_hook_proc(
     code: i32,
     wparam: windows::Win32::Foundation::WPARAM,
     lparam: windows::Win32::Foundation::LPARAM,
@@ -157,8 +198,6 @@ unsafe extern "system" fn hook_proc(
         }
     }
     // 指针压在组件上时吞掉按键事件：覆盖层吃掉点击，游戏不会误触。
-    // 按下与松开必须成对处理：只吞一半会让游戏认为按键还按着（反之亦然），
-    // 之后的事件会被系统判成重复按下而丢弃。
     match message {
         WM_LBUTTONDOWN => {
             if OVER_UI.load(Ordering::Acquire) {
@@ -175,4 +214,159 @@ unsafe extern "system" fn hook_proc(
         _ => {}
     }
     CallNextHookEx(None, code, wparam, lparam)
+}
+
+unsafe extern "system" fn keyboard_hook_proc(
+    code: i32,
+    wparam: windows::Win32::Foundation::WPARAM,
+    lparam: windows::Win32::Foundation::LPARAM,
+) -> windows::Win32::Foundation::LRESULT {
+    use windows::Win32::Foundation::LRESULT;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CallNextHookEx, KBDLLHOOKSTRUCT, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    };
+
+    if code < 0 {
+        return CallNextHookEx(None, code, wparam, lparam);
+    }
+    let message = wparam.0 as u32;
+    let data = (lparam.0 as *const KBDLLHOOKSTRUCT).read();
+    let vk = data.vkCode;
+    let down = matches!(message, WM_KEYDOWN | WM_SYSKEYDOWN);
+    let up = matches!(message, WM_KEYUP | WM_SYSKEYUP);
+    if !down && !up {
+        return CallNextHookEx(None, code, wparam, lparam);
+    }
+
+    if down {
+        if !TEXT_FOCUS.load(Ordering::Acquire) {
+            return CallNextHookEx(None, code, wparam, lparam);
+        }
+        swallowed_keys()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(vk);
+        if let Some(event) = translate(vk, data.scanCode) {
+            let mut queue = keys().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            // 队列有上限：渲染线程卡住时不能无限增长。
+            if queue.len() < 64 {
+                queue.push(event);
+            }
+        }
+        return LRESULT(1);
+    }
+
+    // 松开：只有按下被吞掉的键才吞掉，保持游戏侧按键状态成对。
+    let swallowed = swallowed_keys()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .remove(&vk);
+    if swallowed {
+        return LRESULT(1);
+    }
+    CallNextHookEx(None, code, wparam, lparam)
+}
+
+/// 把虚拟键换算成 [`KeyEvent`]：功能键直接映射，其余用 `ToUnicodeEx` 取字符。
+unsafe fn translate(vk: u32, scan: u32) -> Option<KeyEvent> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        GetKeyboardLayout, GetKeyboardState, GetKeyState, ToUnicodeEx, VK_CONTROL, VK_SHIFT,
+    };
+
+    let ctrl = GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000 != 0;
+    let shift = GetKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000 != 0;
+    let key = match vk {
+        0x08 => Key::Backspace,
+        0x2E => Key::Delete,
+        0x0D => Key::Enter,
+        0x1B => Key::Escape,
+        0x25 => Key::Left,
+        0x27 => Key::Right,
+        0x24 => Key::Home,
+        0x23 => Key::End,
+        _ => {
+            let mut state = [0u8; 256];
+            if GetKeyboardState(&mut state).is_err() {
+                return None;
+            }
+            let mut buffer = [0u16; 8];
+            let layout = GetKeyboardLayout(0);
+            let written = ToUnicodeEx(vk, scan, &state, &mut buffer, 0, layout);
+            if written <= 0 {
+                return Some(KeyEvent::with_mods(Key::Other, ctrl, shift));
+            }
+            let text = String::from_utf16_lossy(&buffer[..written as usize]);
+            let ch = text.chars().next()?;
+            if ch.is_control() {
+                return Some(KeyEvent::with_mods(Key::Other, ctrl, shift));
+            }
+            Key::Char(ch)
+        }
+    };
+    Some(KeyEvent::with_mods(key, ctrl, shift))
+}
+
+/// 把文本写入剪贴板（CF_UNICODETEXT）。
+pub fn set_clipboard_text(text: &str) -> bool {
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+    };
+    use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+    use windows::Win32::System::Ole::CF_UNICODETEXT;
+
+    unsafe {
+        if OpenClipboard(None).is_err() {
+            return false;
+        }
+        let _ = EmptyClipboard();
+        let wide: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
+        let Ok(handle) = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2) else {
+            let _ = CloseClipboard();
+            return false;
+        };
+        let pointer = GlobalLock(handle) as *mut u16;
+        if pointer.is_null() {
+            let _ = CloseClipboard();
+            return false;
+        }
+        std::ptr::copy_nonoverlapping(wide.as_ptr(), pointer, wide.len());
+        let _ = GlobalUnlock(handle);
+        let ok = SetClipboardData(CF_UNICODETEXT.0 as u32, HANDLE(handle.0)).is_ok();
+        let _ = CloseClipboard();
+        ok
+    }
+}
+
+/// 读剪贴板里的文本（CF_UNICODETEXT）。
+pub fn clipboard_text() -> Option<String> {
+    use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
+    use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
+    use windows::Win32::System::Ole::CF_UNICODETEXT;
+
+    unsafe {
+        if OpenClipboard(None).is_err() {
+            return None;
+        }
+        let handle = GetClipboardData(CF_UNICODETEXT.0 as u32).ok();
+        let text = handle.and_then(|handle| {
+            if handle.0.is_null() {
+                return None;
+            }
+            let global = windows::Win32::Foundation::HGLOBAL(handle.0);
+            let pointer = GlobalLock(global) as *const u16;
+            if pointer.is_null() {
+                return None;
+            }
+            let mut length = 0usize;
+            while *pointer.add(length) != 0 && length < 1 << 16 {
+                length += 1;
+            }
+            let text = String::from_utf16_lossy(std::slice::from_raw_parts(pointer, length));
+            let _ = GlobalUnlock(global);
+            Some(text)
+        });
+        let _ = CloseClipboard();
+        text
+    }
 }

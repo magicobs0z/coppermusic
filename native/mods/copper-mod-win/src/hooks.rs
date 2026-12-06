@@ -493,6 +493,11 @@ unsafe fn render_overlay(this: *mut std::ffi::c_void) {
             }
         });
         let visible = VISIBLE.load(Ordering::Relaxed);
+        if !visible {
+            // 覆盖层隐藏时不能继续吞按键：立即释放键盘焦点并丢掉排队的事件。
+            crate::input::set_text_focus(false);
+            let _ = crate::input::take_keys();
+        }
         IN_RENDER.store(true, Ordering::Relaxed);
         match backend {
             Backend::D3D11 => d3d11::render_frame(&swapchain, core, visible),

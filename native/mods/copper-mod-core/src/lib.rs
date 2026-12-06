@@ -2,12 +2,14 @@
 
 pub mod descriptor;
 pub mod discovery;
+pub mod rpc;
 pub mod state;
 pub mod transport;
 mod ws;
 
 pub use descriptor::ChannelInfo;
 pub use discovery::EndpointFile;
+pub use rpc::{Entry, Poll, RequestOptions, RpcCaller, RpcConfig, RpcHub};
 pub use state::{now_epoch_ms, StateMirror};
 pub use transport::ChannelTransport;
 
@@ -25,6 +27,7 @@ pub struct ModCore {
     info: Option<ChannelInfo>,
     transport: Option<ChannelTransport>,
     ws: Option<WsClient>,
+    rpc: RpcHub,
     token_hash: u64,
     state: Mutex<StateMirror>,
     lyrics: Mutex<Option<Arc<(u64, u16, Vec<LyricLineData>)>>>,
@@ -85,6 +88,7 @@ impl ModCore {
             info,
             transport,
             ws,
+            rpc: RpcHub::default(),
             token_hash: stable_hash64(token),
             state: Mutex::new(StateMirror::default()),
             lyrics: Mutex::new(None),
@@ -154,6 +158,42 @@ impl ModCore {
                 std::thread::sleep(std::time::Duration::from_millis(500));
             })
             .ok();
+    }
+
+    /// 启动目录/资料库 RPC 的工作线程（单线程串行，渲染线程只读缓存）。
+    pub fn spawn_rpc(&self) {
+        let Some(ws) = self.ws.clone() else {
+            return;
+        };
+        self.rpc.spawn(Arc::new(ws));
+    }
+
+    /// 入队一个 RPC 请求；返回 `true` 表示需要等待结果。
+    ///
+    /// 渲染线程安全：只碰队列锁，拿不到锁时按「加载中」处理。
+    pub fn request(
+        &self,
+        key: &str,
+        method: &str,
+        params: Value,
+        options: RequestOptions,
+    ) -> bool {
+        self.rpc.request(key, method, params, options)
+    }
+
+    /// 读 RPC 结果缓存；无锁等待。
+    pub fn poll(&self, key: &str) -> Poll {
+        self.rpc.poll(key)
+    }
+
+    /// 作废一条 RPC 缓存（写操作成功后调用）。
+    pub fn invalidate(&self, key: &str) {
+        self.rpc.invalidate(key);
+    }
+
+    /// 按前缀作废一组 RPC 缓存。
+    pub fn invalidate_prefix(&self, prefix: &str) {
+        self.rpc.invalidate_prefix(prefix);
     }
 
     fn poll_ws_state(&self) -> Option<StateSnapshot> {

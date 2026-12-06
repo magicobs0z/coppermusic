@@ -1,8 +1,14 @@
 //! 冷路径/回退：本机 WebSocket JSON。只在没有共享内存通道时使用。
 
+use crate::rpc::RpcCaller;
 use serde_json::{json, Value};
+use std::time::Duration;
 use tungstenite::Message;
 
+/// 单次调用的读写超时：后端无响应时不能让工作线程永久卡住。
+const CALL_TIMEOUT: Duration = Duration::from_secs(10);
+
+#[derive(Debug, Clone)]
 pub struct WsClient {
     url: String,
 }
@@ -16,6 +22,10 @@ impl WsClient {
     pub fn call(&self, method: &str, params: Value) -> Result<Value, String> {
         let (mut socket, _) = tungstenite::connect(self.url.as_str())
             .map_err(|error| format!("连接本机服务失败: {error}"))?;
+        if let tungstenite::stream::MaybeTlsStream::Plain(stream) = socket.get_ref() {
+            let _ = stream.set_read_timeout(Some(CALL_TIMEOUT));
+            let _ = stream.set_write_timeout(Some(CALL_TIMEOUT));
+        }
         let request = json!({ "id": "mod", "method": method, "params": params });
         socket
             .send(Message::Text(request.to_string()))
@@ -50,5 +60,11 @@ impl WsClient {
     pub fn state(&self) -> Result<Value, String> {
         let value = self.call("playback.state", json!({}))?;
         Ok(value.get("state").cloned().unwrap_or(value))
+    }
+}
+
+impl RpcCaller for WsClient {
+    fn call(&self, method: &str, params: Value) -> Result<Value, String> {
+        WsClient::call(self, method, params)
     }
 }

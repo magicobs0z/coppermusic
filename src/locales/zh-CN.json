@@ -138,5 +138,12 @@
   "errorNotFound": "内容不存在或已下架",
   "errorHostUnsupported": "启动器不支持该能力",
   "errorBackendUnavailable": "播放服务未启动或已退出",
-  "errorUnknown": "操作失败"
+  "errorUnknown": "操作失败",
+  "adjustPosition": "调整位置",
+  "unknownArtist": "未知艺人",
+  "modConnected": "已连接播放器后端",
+  "modDisconnectedHint": "未连接播放器后端：打开启动器的播放器页面后再进入游戏",
+  "modeSequential": "顺序",
+  "modeLoopAll": "列表循环",
+  "modeLoopOne": "单曲循环"
 }

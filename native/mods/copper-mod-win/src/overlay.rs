@@ -16,8 +16,10 @@ use copper_mod_core::ModCore;
 use copper_mod_render::anchor::{Anchor, DragState, Horizontal, Vertical};
 use copper_mod_render::anim::{Animator, SpringPreset};
 use copper_mod_render::components::{
-    controls, display, shell, InputState, Pointer, UiCtx, WidgetId,
+    controls, display, input, scroll, shell, toast, InputState, Pointer, ScrollState, TextInput,
+    Toast, ToastKind, UiCtx, WidgetId,
 };
+use copper_mod_render::i18n;
 use copper_mod_render::icons::Icon;
 use copper_mod_render::theme::ThemeTokens;
 use copper_mod_render::{DrawList, Rect};
@@ -33,13 +35,15 @@ const RAIL_WIDTH: f32 = 148.0;
 const SPECTRUM_BARS: usize = 24;
 const LAYOUT_FILE: &str = "ui-layout.json";
 
-/// 标签页；最后一项是位置调整入口。
-const TABS: [(Icon, &str); 4] = [
-    (Icon::Disc3, "播放"),
-    (Icon::ListMusic, "歌单"),
-    (Icon::Settings, "设置"),
-    (Icon::Move, "调整位置"),
-];
+/// 标签页；最后一项是位置调整入口。文案走 i18n 表。
+fn tabs() -> [(Icon, &'static str); 4] {
+    [
+        (Icon::Disc3, i18n::t("tabPlaying")),
+        (Icon::ListMusic, i18n::t("tabPlaylists")),
+        (Icon::Settings, i18n::t("tabSettings")),
+        (Icon::Move, i18n::t("adjustPosition")),
+    ]
+}
 const TAB_ADJUST: usize = 3;
 const TAB_QUEUE: usize = 1;
 const TAB_SETTINGS: usize = 2;
@@ -55,7 +59,13 @@ const QUALITIES: [(&str, u8); 5] = [
 /// `set_quality` 接受的字符串。
 const QUALITY_KEYS: [&str; 5] = ["128k", "320k", "flac", "flac24bit", "hires"];
 /// 播放模式：与 `repeat` 码一一对应。
-const MODES: [&str; 3] = ["顺序", "列表循环", "单曲循环"];
+fn modes() -> [&'static str; 3] {
+    [
+        i18n::t("modeSequential"),
+        i18n::t("modeLoopAll"),
+        i18n::t("modeLoopOne"),
+    ]
+}
 
 /// 独立验证程序的占位歌词（修订号固定，只在无后端时使用）。
 const DEMO_LYRIC_HASH: u64 = 1;
@@ -89,8 +99,6 @@ const ID_MODE: WidgetId = WidgetId::new(28);
 const ID_SHUFFLE_SWITCH: WidgetId = WidgetId::new(29);
 const ID_QUEUE: WidgetId = WidgetId::new(30);
 const ID_CLEAR: WidgetId = WidgetId::new(31);
-const ID_SCROLL_UP: WidgetId = WidgetId::new(32);
-const ID_SCROLL_DOWN: WidgetId = WidgetId::new(33);
 
 /// 覆盖层模式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -312,8 +320,8 @@ impl Actions {
 #[derive(Debug, Default)]
 struct PageState {
     tab: usize,
-    /// 队列列表滚动偏移（行）。
-    queue_scroll: f32,
+    /// 队列列表滚动状态。
+    queue_scroll: ScrollState,
     /// 拖动中的音量；松手后清空。
     volume: Option<f32>,
     /// 上一次派发出去的音量，用于拖动时限流。
@@ -380,6 +388,211 @@ pub fn build_at(
     build_with(core, width, height, Some((tab, adjust)))
 }
 
+/// 基础设施自检页（仅独立验证程序使用）：文本输入 + 长列表滚动 + Toast。
+///
+/// 产品界面不暴露这一页；它只用来在 `glass-demo` 里验证阶段 0 的基础设施：
+/// 键盘输入、选区与剪贴板、裁剪通道、虚拟列表、图标、i18n 与 Toast。
+pub fn build_infra_demo(width: f32, height: f32) -> DrawList {
+    static DEMO: OnceLock<Mutex<InfraDemo>> = OnceLock::new();
+    let demo = DEMO.get_or_init(|| {
+        Mutex::new(InfraDemo {
+            input: TextInput::default(),
+            scroll: ScrollState::default(),
+            toast: None,
+            anim: Animator::new(),
+            input_state: InputState::new(),
+            clock: Instant::now(),
+            last: Instant::now(),
+            script_frames: 0,
+        })
+    });
+    let viewport = Rect::new(0.0, 0.0, width, height);
+    let mut list = DrawList::new(viewport);
+    let pointer = crate::input::pointer(width, height).unwrap_or(Pointer::idle());
+    let mut keys = crate::input::take_keys();
+    let script = infra_script();
+    let mut guard = demo.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let demo = &mut *guard;
+    // 合成按键只在最初两帧注入，避免每帧重复插入同一段文本。
+    if demo.script_frames < 2 {
+        keys.extend(script.keys.iter().copied());
+        demo.script_frames += 1;
+    }
+    if script.focus && demo.script_frames <= 2 {
+        demo.input.focused = true;
+        demo.input_state.set_focus(Some(ID_DEMO_INPUT));
+    }
+    if script.scroll > 0.0 {
+        demo.scroll.scroll_to(script.scroll);
+    }
+    let now = Instant::now();
+    let dt = now.duration_since(demo.last).as_secs_f32();
+    demo.last = now;
+    let time = now.duration_since(demo.clock).as_secs_f32();
+    demo.anim.tick(dt);
+    demo.input_state.begin_frame();
+
+    let light = ThemeTokens::light();
+    let panel = Rect::new(width * 0.08, height * 0.08, width * 0.84, height * 0.84);
+    let mut clipboard_copy: Option<String> = None;
+    let mut want_paste = false;
+    crate::text_host::with_renderer(|text| {
+        let mut ctx = UiCtx {
+            tokens: &light,
+            list: &mut list,
+            anim: &mut demo.anim,
+            text,
+            input: &mut demo.input_state,
+            pointer,
+            time,
+            dt,
+            keys: &keys,
+            opacity: 1.0,
+        };
+        shell::page_shell(&mut ctx, panel, |ctx, inner| {
+            let tokens = *ctx.tokens;
+            let input_rect = Rect::new(inner.x, inner.y, inner.w, tokens.control.h);
+            let outcome = input::text_input(
+                ctx,
+                ID_DEMO_INPUT,
+                input_rect,
+                &mut demo.input,
+                i18n::t("searchPlaceholder"),
+                Icon::Search,
+                &keys,
+            );
+            clipboard_copy = outcome.copy.clone();
+            want_paste = outcome.paste;
+            if outcome.submitted {
+                demo.toast = Some(Toast::new(
+                    format!("{}：{}", i18n::t("search"), demo.input.text),
+                    ToastKind::Info,
+                    time,
+                ));
+            }
+            if outcome.cancelled {
+                demo.toast = Some(Toast::new(
+                    i18n::t("cancel").to_owned(),
+                    ToastKind::Warning,
+                    time,
+                ));
+            }
+
+            let toast_h = tokens.control.h_sm;
+            let body = Rect::new(
+                inner.x,
+                input_rect.bottom() + tokens.space.s3,
+                inner.w,
+                (inner.bottom() - input_rect.bottom() - toast_h - tokens.space.s3).max(0.0),
+            );
+            let row_h = tokens.control.h;
+            let rows = DEMO_ROWS;
+            scroll::scroll_view(
+                ctx,
+                ID_DEMO_LIST,
+                body,
+                &mut demo.scroll,
+                rows,
+                row_h,
+                |ctx, frame| {
+                    let tokens = *ctx.tokens;
+                    for index in frame.first..frame.end.min(rows) {
+                        let row = frame.row(index, row_h);
+                        let hovered =
+                            ctx.interact(ID_DEMO_LIST.child(index as u64), row).hovered;
+                        if hovered {
+                            ctx.fill(row, tokens.radius.md, tokens.hover);
+                        }
+                        let label = format!("{:03}  {}", index + 1, i18n::t("colTitle"));
+                        ctx.text_left(&label, row, tokens.font.sm, tokens.text, None);
+                    }
+                },
+            );
+
+            if let Some(item) = demo.toast.as_ref() {
+                let toast_w = toast::toast_width(ctx, item).min(inner.w);
+                let rect = Rect::new(
+                    inner.x + (inner.w - toast_w) * 0.5,
+                    inner.bottom() - toast_h,
+                    toast_w,
+                    toast_h,
+                );
+                if !toast::toast(ctx, ID_DEMO_TOAST.anim(1), rect, item) {
+                    demo.toast = None;
+                }
+            }
+        });
+    });
+
+    // 剪贴板是平台能力：在绘制回调之外落地。
+    if let Some(text) = clipboard_copy {
+        crate::input::set_clipboard_text(&text);
+    }
+    if want_paste {
+        if let Some(text) = crate::input::clipboard_text() {
+            demo.input.insert(&text);
+        }
+    }
+
+    crate::input::set_pointer_over_ui(demo.input_state.pointer_over_ui(pointer));
+    crate::input::set_text_focus(demo.input_state.focus().is_some());
+    demo.input_state.end_frame(pointer);
+    crate::input::clear_edges();
+    list
+}
+
+/// 基础设施自检页的跨帧状态。
+struct InfraDemo {
+    input: TextInput,
+    scroll: ScrollState,
+    toast: Option<Toast>,
+    anim: Animator,
+    input_state: InputState,
+    clock: Instant,
+    last: Instant,
+    /// 已注入合成按键的帧数。
+    script_frames: u32,
+}
+
+/// 自检页的长列表行数：远超一屏，用于验证虚拟列表与裁剪。
+const DEMO_ROWS: usize = 500;
+const ID_DEMO_INPUT: WidgetId = WidgetId::new(900);
+const ID_DEMO_LIST: WidgetId = WidgetId::new(901);
+const ID_DEMO_TOAST: WidgetId = WidgetId::new(902);
+
+/// 自检脚本：无桌面会话里发不出真实输入，用环境变量注入合成按键与滚动量。
+struct InfraScript {
+    keys: Vec<copper_mod_render::components::KeyEvent>,
+    focus: bool,
+    scroll: f32,
+}
+
+fn infra_script() -> &'static InfraScript {
+    static SCRIPT: OnceLock<InfraScript> = OnceLock::new();
+    SCRIPT.get_or_init(|| {
+        use copper_mod_render::components::{Key, KeyEvent};
+        let text = std::env::var("COPPER_DEMO_INFRA_KEYS").unwrap_or_default();
+        let mut keys: Vec<KeyEvent> = text
+            .chars()
+            .map(|ch| KeyEvent::new(Key::Char(ch)))
+            .collect();
+        if std::env::var("COPPER_DEMO_INFRA_ENTER").is_ok() {
+            keys.push(KeyEvent::new(Key::Enter));
+        }
+        if std::env::var("COPPER_DEMO_INFRA_SELECT").is_ok() {
+            keys.push(KeyEvent::with_mods(Key::Char('a'), true, false));
+        }
+        InfraScript {
+            keys,
+            focus: std::env::var("COPPER_DEMO_INFRA_FOCUS").is_ok(),
+            scroll: std::env::var("COPPER_DEMO_INFRA_SCROLL")
+                .ok()
+                .and_then(|value| value.parse::<f32>().ok())
+                .unwrap_or(0.0),
+        }
+    })
+}
+
 fn build_with(
     core: Option<&ModCore>,
     width: f32,
@@ -389,6 +602,7 @@ fn build_with(
     let viewport = Rect::new(0.0, 0.0, width, height);
     let mut list = DrawList::new(viewport);
     let pointer = crate::input::pointer(width, height).unwrap_or(Pointer::idle());
+    let keys = crate::input::take_keys();
     let mut guard = state().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let overlay = &mut *guard;
 
@@ -406,7 +620,7 @@ fn build_with(
     let data = core.map_or_else(Data::placeholder, Data::collect);
 
     if let Some((tab, adjust)) = forced {
-        overlay.page.tab = tab.min(TABS.len() - 1);
+        overlay.page.tab = tab.min(tabs().len() - 1);
         overlay.mode = if adjust { Mode::Adjust } else { Mode::Main };
     }
 
@@ -459,6 +673,8 @@ fn build_with(
                 input,
                 pointer,
                 time,
+                dt,
+                keys: &keys,
                 opacity: 1.0,
             };
             for (index, widget) in widgets.iter().enumerate() {
@@ -493,6 +709,8 @@ fn build_with(
     let over_ui = overlay.input.pointer_over_ui(pointer)
         || overlay.widgets.iter().any(|widget| widget.drag.active);
     crate::input::set_pointer_over_ui(over_ui);
+    // 有输入框持有焦点时才让键盘钩子吞按键，否则游戏照常收到按键。
+    crate::input::set_text_focus(overlay.input.focus().is_some());
     overlay.input.end_frame(pointer);
     crate::input::clear_edges();
 
@@ -550,7 +768,7 @@ fn current_line(lyrics: &Lyrics, position_ms: u64) -> usize {
 
 /// 标签栏高度：标签数 × 控件高度 + 间距。
 fn rail_height(tokens: &ThemeTokens) -> f32 {
-    let count = TABS.len() as f32;
+    let count = tabs().len() as f32;
     count * tokens.control.h + (count - 1.0) * tokens.space.s2
 }
 
@@ -626,7 +844,7 @@ fn draw_shell<'a>(
             RAIL_WIDTH.min(content.w),
             rail_height(&tokens),
         );
-        changed = controls::tab_rail(ctx, ID_TABS, rail_rect, &TABS, &mut page.tab);
+        changed = controls::tab_rail(ctx, ID_TABS, rail_rect, &tabs(), &mut page.tab);
 
         if main_alpha > 0.01 {
             let main_rect = Rect::new(
@@ -676,7 +894,7 @@ fn draw_topbar(ctx: &mut UiCtx, rect: Rect, mode: Mode, data: &Data) {
         rect.h,
     );
     ctx.text_left(
-        "铜傀儡播放器",
+        i18n::t("title"),
         title_rect,
         tokens.font.md,
         tokens.text,
@@ -689,16 +907,16 @@ fn draw_topbar(ctx: &mut UiCtx, rect: Rect, mode: Mode, data: &Data) {
 }
 
 /// 顶栏右侧的状态文字。
-fn status_text(data: &Data) -> String {
+fn status_text(data: &Data) -> &'static str {
     if !data.connected {
-        return "未连接后端".to_owned();
+        return i18n::t("backendUnavailable");
     }
     match data.status {
-        status::PLAYING => "正在播放".to_owned(),
-        status::PAUSED => "已暂停".to_owned(),
-        status::LOADING => "加载中".to_owned(),
-        status::ERROR => "播放出错".to_owned(),
-        _ => "空闲".to_owned(),
+        status::PLAYING => i18n::t("statusPlaying"),
+        status::PAUSED => i18n::t("statusPaused"),
+        status::LOADING => i18n::t("statusLoading"),
+        status::ERROR => i18n::t("statusError"),
+        _ => i18n::t("statusIdle"),
     }
 }
 
@@ -828,7 +1046,7 @@ fn draw_now_playing(
 
 fn title_or_placeholder(data: &Data) -> &str {
     if data.title.is_empty() {
-        "未在播放"
+        i18n::t("nothingPlaying")
     } else {
         &data.title
     }
@@ -836,7 +1054,7 @@ fn title_or_placeholder(data: &Data) -> &str {
 
 fn artists_or_placeholder(data: &Data) -> &str {
     if data.artists.is_empty() {
-        "未知艺人"
+        i18n::t("unknownArtist")
     } else {
         &data.artists
     }
@@ -1031,15 +1249,26 @@ fn draw_volume(ctx: &mut UiCtx, rect: Rect, page: &mut PageState, data: &Data) {
     );
 }
 
-/// 歌单（待播清单）：滚轮或上下按钮滚动，点击行跳转。
+/// 歌单（待播清单）：滚轮滚动（带惯性），点击行跳转。
 fn draw_queue(ctx: &mut UiCtx, rect: Rect, page: &mut PageState, data: &Data) {
     let tokens = *ctx.tokens;
     let head_h = tokens.control.h;
     let head = Rect::new(rect.x, rect.y, rect.w, head_h);
-    ctx.text_left("待播清单", head, tokens.font.lg, tokens.text, None);
+    ctx.text_left(
+        i18n::t("queue"),
+        head,
+        tokens.font.lg,
+        tokens.text,
+        None,
+    );
 
     let button = tokens.control.h_sm;
-    let clear = Rect::new(rect.right() - button, rect.y + (head_h - button) * 0.5, button, button);
+    let clear = Rect::new(
+        rect.right() - button,
+        rect.y + (head_h - button) * 0.5,
+        button,
+        button,
+    );
     if controls::icon_button(
         ctx,
         ID_CLEAR,
@@ -1050,8 +1279,6 @@ fn draw_queue(ctx: &mut UiCtx, rect: Rect, page: &mut PageState, data: &Data) {
     ) {
         page.actions.clear = true;
     }
-    let down = Rect::new(clear.x - button - tokens.space.s1, clear.y, button, button);
-    let up = Rect::new(down.x - button - tokens.space.s1, down.y, button, button);
 
     let body = Rect::new(
         rect.x,
@@ -1059,49 +1286,42 @@ fn draw_queue(ctx: &mut UiCtx, rect: Rect, page: &mut PageState, data: &Data) {
         rect.w,
         (rect.bottom() - head.bottom() - tokens.space.s2).max(0.0),
     );
-    let row_h = tokens.control.h;
-    let visible = (body.h / row_h).floor().max(1.0);
-    let max_scroll = (data.queue.len() as f32 - visible).max(0.0);
-
-    if controls::icon_button(
-        ctx,
-        ID_SCROLL_UP,
-        up,
-        Icon::ChevronUp,
-        controls::ButtonKind::Ghost,
-        false,
-    ) {
-        page.queue_scroll -= 1.0;
+    if body.h <= 0.0 {
+        return;
     }
-    if controls::icon_button(
-        ctx,
-        ID_SCROLL_DOWN,
-        down,
-        Icon::ChevronDown,
-        controls::ButtonKind::Ghost,
-        false,
-    ) {
-        page.queue_scroll += 1.0;
-    }
-    if ctx.pointer.wheel != 0.0 && body.contains(ctx.pointer.x, ctx.pointer.y) {
-        page.queue_scroll += ctx.pointer.wheel;
-    }
-    page.queue_scroll = page.queue_scroll.clamp(0.0, max_scroll);
-
     if data.queue.is_empty() {
-        ctx.text_centered("队列为空", body, tokens.font.md, tokens.text_secondary);
+        ctx.text_centered(
+            i18n::t("errorQueueEmpty"),
+            body,
+            tokens.font.md,
+            tokens.text_secondary,
+        );
         return;
     }
 
-    let first = page.queue_scroll.floor() as usize;
-    for row in 0..visible as usize {
-        let index = first + row;
-        let Some(item) = data.queue.get(index) else {
-            break;
-        };
-        let row_rect = Rect::new(body.x, body.y + row as f32 * row_h, body.w, row_h);
-        draw_queue_row(ctx, index, row_rect, item, index == data.queue_index, page);
-    }
+    let row_h = tokens.control.h;
+    let rows = data.queue.len();
+    let queue_index = data.queue_index;
+    // 滚动状态先取出来：回调里还要借用 page 记录跳转命令。
+    let mut scroll_state = std::mem::take(&mut page.queue_scroll);
+    scroll::scroll_view(
+        ctx,
+        ID_QUEUE,
+        body,
+        &mut scroll_state,
+        rows,
+        row_h,
+        |ctx, frame| {
+            for index in frame.first..frame.end.min(rows) {
+                let Some(item) = data.queue.get(index) else {
+                    break;
+                };
+                let row_rect = frame.row(index, row_h);
+                draw_queue_row(ctx, index, row_rect, item, index == queue_index, page);
+            }
+        },
+    );
+    page.queue_scroll = scroll_state;
 }
 
 /// 队列行：序号 / 标题 / 艺人 / 时长；当前行高亮，点击跳转。
@@ -1187,7 +1407,11 @@ fn draw_settings(ctx: &mut UiCtx, rect: Rect, page: &mut PageState, data: &Data)
 
     // 音质
     if top + row_h <= rect.bottom() {
-        draw_setting_label(ctx, Rect::new(rect.x, top, label_w, row_h), "音质");
+        draw_setting_label(
+            ctx,
+            Rect::new(rect.x, top, label_w, row_h),
+            i18n::t("defaultQuality"),
+        );
         let control = Rect::new(rect.x + label_w, top, (rect.w - label_w).max(0.0), row_h);
         let labels: Vec<&str> = QUALITIES.iter().map(|item| item.0).collect();
         let mut selected = QUALITIES
@@ -1202,10 +1426,15 @@ fn draw_settings(ctx: &mut UiCtx, rect: Rect, page: &mut PageState, data: &Data)
 
     // 播放模式
     if top + row_h <= rect.bottom() {
-        draw_setting_label(ctx, Rect::new(rect.x, top, label_w, row_h), "播放模式");
+        draw_setting_label(
+            ctx,
+            Rect::new(rect.x, top, label_w, row_h),
+            i18n::t("repeat"),
+        );
         let control = Rect::new(rect.x + label_w, top, (rect.w - label_w).max(0.0), row_h);
-        let mut selected = (data.repeat as usize).min(MODES.len() - 1);
-        if controls::segmented(ctx, ID_MODE, control, &MODES, &mut selected) {
+        let mode_labels = modes();
+        let mut selected = (data.repeat as usize).min(mode_labels.len() - 1);
+        if controls::segmented(ctx, ID_MODE, control, &mode_labels, &mut selected) {
             page.actions.repeat = Some(selected as u8);
         }
         top += row_h + tokens.space.s3;
@@ -1213,7 +1442,11 @@ fn draw_settings(ctx: &mut UiCtx, rect: Rect, page: &mut PageState, data: &Data)
 
     // 随机播放
     if top + row_h <= rect.bottom() {
-        draw_setting_label(ctx, Rect::new(rect.x, top, label_w, row_h), "随机播放");
+        draw_setting_label(
+            ctx,
+            Rect::new(rect.x, top, label_w, row_h),
+            i18n::t("shuffle"),
+        );
         let switch_w = tokens.space.s6 * 1.5;
         let switch = Rect::new(rect.right() - switch_w, top + (row_h - tokens.control.h_sm) * 0.5, switch_w, tokens.control.h_sm);
         let mut value = data.shuffle;
@@ -1226,9 +1459,9 @@ fn draw_settings(ctx: &mut UiCtx, rect: Rect, page: &mut PageState, data: &Data)
 
     // 连接方式
     let note = if data.connected {
-        "已连接播放器后端"
+        i18n::t("modConnected")
     } else {
-        "未连接播放器后端：打开启动器的播放器页面后再进入游戏"
+        i18n::t("modDisconnectedHint")
     };
     if top < rect.bottom() {
         ctx.text_left(
@@ -1331,7 +1564,12 @@ fn draw_lyric(ctx: &mut UiCtx, rect: Rect, data: &Data, lyrics: &Lyrics) {
     shell::soft_backdrop(ctx, rect);
     let content = rect.inset(tokens.space.s3);
     if lyrics.lines.is_empty() {
-        ctx.text_centered("暂无歌词", content, tokens.font.md, tokens.text_secondary);
+        ctx.text_centered(
+            i18n::t("lyricsEmpty"),
+            content,
+            tokens.font.md,
+            tokens.text_secondary,
+        );
         return;
     }
     let line_height = tokens.font.lg + tokens.space.s3;
@@ -1348,10 +1586,11 @@ fn draw_lyric(ctx: &mut UiCtx, rect: Rect, data: &Data, lyrics: &Lyrics) {
         SpringPreset::GENTLE,
     );
     let first = (offset / line_height).floor().max(0.0) as usize;
+    // 裁剪通道：行可以画到内容区外，由后端 scissor 裁掉。
+    ctx.clip_push(content);
     for index in first..lyrics.lines.len() {
         let top = content.y + index as f32 * line_height - offset;
-        // 没有裁剪通道：只画完整落在内容区里的行。
-        if top < content.y - 0.5 || top + line_height > content.bottom() + 0.5 {
+        if top + line_height < content.y || top > content.bottom() {
             continue;
         }
         let (size, color) = if index == current {
@@ -1362,6 +1601,7 @@ fn draw_lyric(ctx: &mut UiCtx, rect: Rect, data: &Data, lyrics: &Lyrics) {
         let line_rect = Rect::new(content.x, top, content.w, line_height);
         ctx.text_left(&lyrics.lines[index], line_rect, size, color, Some(content.w));
     }
+    ctx.clip_pop();
 }
 
 /// 歌曲进度：浅色玻璃 + 当前时间 / 总时长 + 胶囊进度条。

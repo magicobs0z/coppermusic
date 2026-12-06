@@ -170,6 +170,20 @@ pub fn glass_demo_list_at(
     overlay::build_at(None, width, height, tab, adjust)
 }
 
+/// 独立验证程序用：基础设施自检页（文本输入 + 长列表滚动 + Toast）。
+#[cfg(windows)]
+#[doc(hidden)]
+pub fn infra_demo_list(width: f32, height: f32) -> copper_mod_render::DrawList {
+    overlay::build_infra_demo(width, height)
+}
+
+/// 独立验证程序用：安装鼠标与键盘钩子，让自检页能接收真实输入。
+#[cfg(windows)]
+#[doc(hidden)]
+pub fn demo_input_start() {
+    input::start();
+}
+
 /// 独立验证程序的渲染入口，复用游戏内模组的 D3D11 玻璃管线。
 #[cfg(windows)]
 #[doc(hidden)]

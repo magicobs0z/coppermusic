@@ -8,7 +8,14 @@
 
 pub mod controls;
 pub mod display;
+pub mod input;
+pub mod scroll;
 pub mod shell;
+pub mod toast;
+
+pub use input::{InputOutcome, Key, KeyEvent, TextInput};
+pub use scroll::{ScrollFrame, ScrollState};
+pub use toast::{Toast, ToastKind};
 
 use crate::anim::{AnimId, Animator};
 use crate::icons::Icon;
@@ -64,11 +71,12 @@ pub struct HitRegion {
     pub rect: Rect,
 }
 
-/// 跨帧输入状态：命中区域 + 按下目标。
+/// 跨帧输入状态：命中区域 + 按下目标 + 键盘焦点。
 #[derive(Debug, Default)]
 pub struct InputState {
     regions: Vec<HitRegion>,
     press_target: Option<WidgetId>,
+    focus: Option<WidgetId>,
 }
 
 impl InputState {
@@ -76,15 +84,18 @@ impl InputState {
         Self::default()
     }
 
-    /// 每帧开始：清空上一帧的命中区域。
+    /// 每帧开始：清空上一帧的命中区域（焦点跨帧保留）。
     pub fn begin_frame(&mut self) {
         self.regions.clear();
     }
 
-    /// 每帧结束：松手后清掉按下目标。
+    /// 每帧结束：松手后清掉按下目标；点到焦点控件之外时释放键盘焦点。
     pub fn end_frame(&mut self, pointer: Pointer) {
         if pointer.released || !pointer.down {
             self.press_target = None;
+        }
+        if pointer.pressed && self.top_at(pointer.x, pointer.y) != self.focus {
+            self.focus = None;
         }
     }
 
@@ -114,6 +125,16 @@ impl InputState {
     pub fn press_target(&self) -> Option<WidgetId> {
         self.press_target
     }
+
+    /// 键盘焦点控件。
+    pub fn focus(&self) -> Option<WidgetId> {
+        self.focus
+    }
+
+    /// 设定键盘焦点（输入框被点击时由组件调用）。
+    pub fn set_focus(&mut self, id: Option<WidgetId>) {
+        self.focus = id;
+    }
 }
 
 /// 组件的交互结果。
@@ -134,6 +155,10 @@ pub struct UiCtx<'a> {
     pub pointer: Pointer,
     /// 累计时间（秒），用于玻璃扫光相位。
     pub time: f32,
+    /// 本帧时间步长（秒），用于滚动惯性等自走动画。
+    pub dt: f32,
+    /// 本帧的按键事件（按下边沿），由平台输入层换算。
+    pub keys: &'a [KeyEvent],
     /// 整块不透明度：所有图元的 alpha 都乘上它，用于整块淡入淡出。
     pub opacity: f32,
 }
@@ -203,6 +228,16 @@ impl<'a> UiCtx<'a> {
         let metrics = self.text.measure(text, size);
         let top = rect.y + (rect.h - metrics.height) * 0.5;
         self.text_line(text, rect.right() - metrics.width, top, size, color, None)
+    }
+
+    /// 压入一层裁剪矩形：之后画的图元只在这块区域内可见。
+    pub fn clip_push(&mut self, rect: Rect) {
+        self.list.push_clip(rect);
+    }
+
+    /// 弹出最近一层裁剪。
+    pub fn clip_pop(&mut self) {
+        self.list.pop_clip();
     }
 
     /// 投影：着色器按 SDF 只画在形状外侧，内部不会被压暗。
@@ -304,6 +339,8 @@ pub(crate) mod testing {
         pub anim: Animator,
         pub text: TextRenderer,
         pub input: InputState,
+        /// 本帧按键事件（测试用）。
+        pub keys: Vec<KeyEvent>,
     }
 
     impl Harness {
@@ -314,6 +351,7 @@ pub(crate) mod testing {
                 anim: Animator::new(),
                 text: TextRenderer::new(Box::new(StubRasterizer), 256),
                 input: InputState::new(),
+                keys: Vec::new(),
             }
         }
 
@@ -327,6 +365,8 @@ pub(crate) mod testing {
                 input: &mut self.input,
                 pointer,
                 time: 0.0,
+                dt: 1.0 / 60.0,
+                keys: &self.keys,
                 opacity: 1.0,
             }
         }

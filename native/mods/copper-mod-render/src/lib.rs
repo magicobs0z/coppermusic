@@ -5,6 +5,8 @@
 pub mod anim;
 pub mod anchor;
 pub mod components;
+pub mod i18n;
+pub mod i18n_data;
 pub mod icons;
 pub mod icons_data;
 pub mod shaders;
@@ -184,7 +186,10 @@ pub enum Primitive {
     Image(PaintImage),
     Text(PaintText),
     Blur(PaintBlur),
+    /// 压入一层裁剪矩形（与当前层求交）。
     Clip(Rect),
+    /// 弹出最近一层裁剪矩形。
+    PopClip,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -301,6 +306,11 @@ impl DrawList {
         self.primitives.push(Primitive::Clip(rect));
     }
 
+    /// 弹出最近一层裁剪；没有可弹的层时由 [`DrawList::build`] 忽略。
+    pub fn pop_clip(&mut self) {
+        self.primitives.push(Primitive::PopClip);
+    }
+
     pub fn primitives(&self) -> &[Primitive] {
         &self.primitives
     }
@@ -315,13 +325,22 @@ impl DrawList {
         indices.clear();
         let mut batches: Vec<Batch> = Vec::with_capacity(32);
         let mut clip = self.viewport;
+        let mut stack: Vec<Rect> = Vec::new();
         let mut current: Option<Batch> = None;
 
         for primitive in &self.primitives {
             match primitive {
                 Primitive::Clip(rect) => {
                     flush(&mut current, &mut batches);
-                    clip = *rect;
+                    stack.push(clip);
+                    clip = intersect(clip, *rect);
+                    continue;
+                }
+                Primitive::PopClip => {
+                    flush(&mut current, &mut batches);
+                    if let Some(previous) = stack.pop() {
+                        clip = previous;
+                    }
                     continue;
                 }
                 Primitive::Rect(rect) => {
@@ -533,6 +552,15 @@ fn flush(current: &mut Option<Batch>, batches: &mut Vec<Batch>) {
     }
 }
 
+/// 两矩形求交；不相交时返回零尺寸矩形（裁剪后什么都不画）。
+fn intersect(a: Rect, b: Rect) -> Rect {
+    let x0 = a.x.max(b.x);
+    let y0 = a.y.max(b.y);
+    let x1 = a.right().min(b.right());
+    let y1 = a.bottom().min(b.bottom());
+    Rect::new(x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SurfaceInfo {
     pub width: u32,
@@ -599,6 +627,55 @@ mod tests {
         assert_eq!(batches[0].index_count, 12);
         assert_eq!(batches[1].kind, BatchKind::Image);
         assert_eq!(batches[1].texture, 3);
+    }
+
+    #[test]
+    fn clip_stack_intersects_and_pops() {
+        let mut list = DrawList::default();
+        list.push_clip(Rect::new(0.0, 0.0, 100.0, 100.0));
+        list.push_clip(Rect::new(50.0, 50.0, 100.0, 100.0));
+        list.push_rect(PaintRect::filled(
+            Rect::new(0.0, 0.0, 10.0, 10.0),
+            0.0,
+            Color::WHITE,
+        ));
+        list.pop_clip();
+        list.push_rect(PaintRect::filled(
+            Rect::new(0.0, 0.0, 10.0, 10.0),
+            0.0,
+            Color::WHITE,
+        ));
+        list.pop_clip();
+        list.push_rect(PaintRect::filled(
+            Rect::new(0.0, 0.0, 10.0, 10.0),
+            0.0,
+            Color::WHITE,
+        ));
+        let mut vertices = Vec::new();
+        let mut indices = Vec::new();
+        let batches = list.build(&mut vertices, &mut indices);
+        assert_eq!(batches.len(), 3, "每层裁剪各自成批");
+        assert_eq!(batches[0].clip, Rect::new(50.0, 50.0, 50.0, 50.0));
+        assert_eq!(batches[1].clip, Rect::new(0.0, 0.0, 100.0, 100.0));
+        assert_eq!(batches[2].clip, list.viewport());
+    }
+
+    #[test]
+    fn clip_to_nothing_keeps_batches_but_draws_nothing_visible() {
+        let mut list = DrawList::default();
+        list.push_clip(Rect::new(0.0, 0.0, 10.0, 10.0));
+        list.push_clip(Rect::new(100.0, 100.0, 10.0, 10.0));
+        list.push_rect(PaintRect::filled(
+            Rect::new(0.0, 0.0, 10.0, 10.0),
+            0.0,
+            Color::WHITE,
+        ));
+        let mut vertices = Vec::new();
+        let mut indices = Vec::new();
+        let batches = list.build(&mut vertices, &mut indices);
+        assert_eq!(batches.len(), 1);
+        assert_eq!(batches[0].clip.w, 0.0);
+        assert_eq!(batches[0].clip.h, 0.0);
     }
 
     #[test]

@@ -45,6 +45,8 @@ struct Gpu {
     sampler: ID3D11SamplerState,
     blend: ID3D11BlendState,
     raster: ID3D11RasterizerState,
+    /// 开启裁剪矩形的光栅状态：只在绘制覆盖层批次时使用。
+    raster_scissor: ID3D11RasterizerState,
     depth: ID3D11DepthStencilState,
     cover_srv: Option<ID3D11ShaderResourceView>,
     cover_hash: u64,
@@ -455,6 +457,26 @@ impl Gpu {
             raster
         };
 
+        let raster_scissor = {
+            let desc = D3D11_RASTERIZER_DESC {
+                FillMode: D3D11_FILL_SOLID,
+                CullMode: D3D11_CULL_NONE,
+                FrontCounterClockwise: BOOL(0),
+                DepthBias: 0,
+                DepthBiasClamp: 0.0,
+                SlopeScaledDepthBias: 0.0,
+                DepthClipEnable: BOOL(0),
+                ScissorEnable: BOOL(1),
+                MultisampleEnable: BOOL(0),
+                AntialiasedLineEnable: BOOL(0),
+            };
+            let mut raster = None;
+            device
+                .CreateRasterizerState(&desc, Some(&mut raster))
+                .map_err(|error| format!("CreateRasterizerState(scissor): {error}"))?;
+            raster
+        };
+
         let depth = {
             let desc = D3D11_DEPTH_STENCIL_DESC {
                 DepthEnable: BOOL(0),
@@ -478,6 +500,8 @@ impl Gpu {
         let sampler = sampler.ok_or_else(|| "CreateSamplerState 未返回采样器".to_string())?;
         let blend = blend.ok_or_else(|| "CreateBlendState 未返回混合状态".to_string())?;
         let raster = raster.ok_or_else(|| "CreateRasterizerState 未返回光栅状态".to_string())?;
+        let raster_scissor = raster_scissor
+            .ok_or_else(|| "CreateRasterizerState(scissor) 未返回光栅状态".to_string())?;
         let depth = depth.ok_or_else(|| "CreateDepthStencilState 未返回深度状态".to_string())?;
 
         Ok(Self {
@@ -500,6 +524,7 @@ impl Gpu {
             sampler,
             blend,
             raster,
+            raster_scissor,
             depth,
             cover_srv: None,
             cover_hash: 0,
@@ -615,6 +640,10 @@ impl Gpu {
         self.context
             .OMGetDepthStencilState(Some(&mut old_depth), Some(&mut old_stencil));
         let old_raster = self.context.RSGetState().ok();
+        let mut old_scissor_count = 16u32;
+        let mut old_scissors = [windows::Win32::Foundation::RECT::default(); 16];
+        self.context
+            .RSGetScissorRects(&mut old_scissor_count, Some(old_scissors.as_mut_ptr()));
         let mut viewport_count = 1u32;
         let mut old_viewport = D3D11_VIEWPORT::default();
         self.context
@@ -715,6 +744,10 @@ impl Gpu {
         self.context
             .OMSetDepthStencilState(old_depth.as_ref(), old_stencil);
         self.context.RSSetState(old_raster.as_ref());
+        if old_scissor_count > 0 {
+            self.context
+                .RSSetScissorRects(Some(&old_scissors[..old_scissor_count as usize]));
+        }
         if viewport_count > 0 {
             self.context.RSSetViewports(Some(&[old_viewport]));
         }
@@ -734,6 +767,16 @@ impl Gpu {
     }
 
     unsafe fn draw_batch(&self, batch: &Batch) {
+        // 每个批次带自己的裁剪矩形：列表滚动、输入框都靠它把内容限制在可视区内。
+        let clip = batch.clip;
+        let rect = windows::Win32::Foundation::RECT {
+            left: clip.x.floor() as i32,
+            top: clip.y.floor() as i32,
+            right: (clip.x + clip.w).ceil() as i32,
+            bottom: (clip.y + clip.h).ceil() as i32,
+        };
+        self.context.RSSetState(&self.raster_scissor);
+        self.context.RSSetScissorRects(Some(&[rect]));
         let shader = match batch.kind {
             BatchKind::Ui => &self.ps_ui,
             BatchKind::Text => &self.ps_text,

@@ -40,11 +40,31 @@ pub enum Icon {
     Plus,
     ChevronDown,
     ChevronUp,
+    Search,
+    Compass,
+    Library,
+    User,
+    QrCode,
+    SlidersHorizontal,
+    Speaker,
+    ArrowLeft,
+    ChevronRight,
+    ChevronLeft,
+    Pencil,
+    LogOut,
+    RefreshCw,
+    Loader,
+    CircleAlert,
+    Clock,
+    ListPlus,
+    Inbox,
+    MicVocal,
+    HeartFilled,
 }
 
 impl Icon {
     /// 全部图标，按枚举顺序。
-    pub const ALL: [Icon; 22] = [
+    pub const ALL: [Icon; 42] = [
         Icon::Play,
         Icon::Pause,
         Icon::SkipBack,
@@ -67,6 +87,26 @@ impl Icon {
         Icon::Plus,
         Icon::ChevronDown,
         Icon::ChevronUp,
+        Icon::Search,
+        Icon::Compass,
+        Icon::Library,
+        Icon::User,
+        Icon::QrCode,
+        Icon::SlidersHorizontal,
+        Icon::Speaker,
+        Icon::ArrowLeft,
+        Icon::ChevronRight,
+        Icon::ChevronLeft,
+        Icon::Pencil,
+        Icon::LogOut,
+        Icon::RefreshCw,
+        Icon::Loader,
+        Icon::CircleAlert,
+        Icon::Clock,
+        Icon::ListPlus,
+        Icon::Inbox,
+        Icon::MicVocal,
+        Icon::HeartFilled,
     ];
 
     const fn index(self) -> u32 {
@@ -98,6 +138,26 @@ impl Icon {
             Icon::Plus => "plus",
             Icon::ChevronDown => "chevron-down",
             Icon::ChevronUp => "chevron-up",
+            Icon::Search => "search",
+            Icon::Compass => "compass",
+            Icon::Library => "library",
+            Icon::User => "user",
+            Icon::QrCode => "qr-code",
+            Icon::SlidersHorizontal => "sliders-horizontal",
+            Icon::Speaker => "speaker",
+            Icon::ArrowLeft => "arrow-left",
+            Icon::ChevronRight => "chevron-right",
+            Icon::ChevronLeft => "chevron-left",
+            Icon::Pencil => "pencil",
+            Icon::LogOut => "log-out",
+            Icon::RefreshCw => "refresh-cw",
+            Icon::Loader => "loader",
+            Icon::CircleAlert => "circle-alert",
+            Icon::Clock => "clock",
+            Icon::ListPlus => "list-plus",
+            Icon::Inbox => "inbox",
+            Icon::MicVocal => "mic-vocal",
+            Icon::HeartFilled => "heart-filled",
         }
     }
 
@@ -207,6 +267,25 @@ mod tests {
         }
         assert_eq!(icon_for_char('A'), None);
         assert_eq!(icon_for_char('\u{E000}'), Some(Icon::Play));
+    }
+
+    #[test]
+    fn heart_has_outline_and_filled_variants() {
+        let outline = ICONS.iter().find(|item| item.name == "heart").unwrap();
+        let filled = ICONS
+            .iter()
+            .find(|item| item.name == "heart-filled")
+            .unwrap();
+        assert!(outline.fills.is_empty(), "描边心形不应带填充");
+        assert!(!filled.fills.is_empty(), "实心心形应带填充多边形");
+        let glyph = rasterize(Icon::HeartFilled, 32.0).expect("heart-filled 应有数据");
+        let inked = glyph.coverage.iter().filter(|byte| **byte > 200).count();
+        let outline_glyph = rasterize(Icon::Heart, 32.0).expect("heart 应有数据");
+        let outline_inked = outline_glyph.coverage.iter().filter(|byte| **byte > 200).count();
+        assert!(
+            inked > outline_inked * 2,
+            "实心变体的墨迹应明显多于描边（{inked} vs {outline_inked}）"
+        );
     }
 
     #[test]

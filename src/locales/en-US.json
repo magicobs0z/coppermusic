@@ -138,5 +138,12 @@
   "errorNotFound": "Content not found",
   "errorHostUnsupported": "The launcher does not support this capability",
   "errorBackendUnavailable": "The playback service is not running",
-  "errorUnknown": "Operation failed"
+  "errorUnknown": "Operation failed",
+  "adjustPosition": "Adjust position",
+  "unknownArtist": "Unknown artist",
+  "modConnected": "Player backend connected",
+  "modDisconnectedHint": "Player backend not connected: open the player page in the launcher, then enter the game",
+  "modeSequential": "In order",
+  "modeLoopAll": "Loop all",
+  "modeLoopOne": "Loop one"
 }

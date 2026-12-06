@@ -136,6 +136,13 @@ fn main() -> Result<()> {
         let demo_adjust = std::env::var("COPPER_DEMO_ADJUST")
             .map(|value| value == "1")
             .unwrap_or(false);
+        // 基础设施自检页：文本输入、裁剪、虚拟列表、Toast。
+        let demo_infra = std::env::var("COPPER_DEMO_INFRA")
+            .map(|value| value == "1")
+            .unwrap_or(false);
+        if demo_infra {
+            CopperPlayerMod::demo_input_start();
+        }
         let mut message = MSG::default();
         // 截图自检用：COPPER_DEMO_DUMP 指定 BMP 路径，把后备缓冲读回磁盘
         // （无显示器的会话里屏幕抓取拿不到 D3D 内容，读回是唯一可靠的自检方式）。
@@ -163,8 +170,11 @@ fn main() -> Result<()> {
                     DrawList::new(Rect::new(0.0, 0.0, width, height));
                 paint_background(&mut background, width, height, time);
                 CopperPlayerMod::render_draw_list(&swapchain, &background, false);
-                let glass =
-                    CopperPlayerMod::glass_demo_list_at(width, height, demo_tab, demo_adjust);
+                let glass = if demo_infra {
+                    CopperPlayerMod::infra_demo_list(width, height)
+                } else {
+                    CopperPlayerMod::glass_demo_list_at(width, height, demo_tab, demo_adjust)
+                };
                 CopperPlayerMod::render_draw_list(&swapchain, &glass, true);
                 frame += 1;
                 if let Some(path) = dump_path.as_deref() {
