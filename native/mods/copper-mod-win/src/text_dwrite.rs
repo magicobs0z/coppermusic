@@ -1,7 +1,8 @@
-//! DirectWrite 字形栅格化器：MC 内置字体 + CJK 回退。
+//! DirectWrite 字形栅格化器：模组自带 Inter + 游戏 CJK 回退。
 //!
-//! 字体路径由当前进程（游戏本体）的模块路径推导，不写死实例目录：
-//! - 主字体 `data/fonts/Mojangles.ttf`；
+//! 字体候选路径按顺序尝试：
+//! - `<模块>/mods/fonts/Inter-Regular-cut.ttf`（随包分发，OFL 许可）；
+//! - `<游戏目录>/data/fonts/Mojangles.ttf`（Inter 缺失时退回）；
 //! - CJK 回退 `data/gui/dist/hbui/fonts/NotoSansSC-Regular-*.otf`
 //!   （找不到时退到 `NotoSansMerged-Regular-*.ttf`）。
 //!
@@ -54,11 +55,22 @@ impl DWriteRasterizer {
     pub fn new() -> Option<Self> {
         let factory: IDWriteFactory3 = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED) }.ok()?;
         let game_dir = game_dir()?;
-        let primary = load_face(&factory, &game_dir.join("data/fonts/Mojangles.ttf"));
+        // <module>/mods/windows-x86_64/<dll> → <module>
+        let module_dir = crate::module_dll_path().and_then(|dll| {
+            dll.parent()?.parent()?.parent().map(|path| path.to_path_buf())
+        });
+        // 拉丁主字体优先用模组自带的 Inter（OFL），缺失时退回游戏内置 Mojangles。
+        let primary = ["Inter-Regular-cut.ttf", "Mojangles.ttf"]
+            .iter()
+            .find_map(|name| {
+                face_candidates(module_dir.as_deref(), &game_dir, name)
+                    .into_iter()
+                    .find_map(|path| load_face(&factory, &path))
+            });
         let fallback = fallback_font_path(&game_dir).and_then(|path| load_face(&factory, &path));
         if primary.is_none() && fallback.is_none() {
             crate::diag::log(&format!(
-                "文本：未找到 MC 内置字体（game_dir={}）",
+                "文本：未找到可用字体（game_dir={}）",
                 game_dir.display()
             ));
             return None;
@@ -195,6 +207,26 @@ fn load_face(factory: &IDWriteFactory3, path: &Path) -> Option<Face> {
             line_gap: base.lineGap as f32,
         })
     }
+}
+
+/// 字体候选路径：模组目录（打包分发）→ 游戏目录（内置字体）→ 可执行文件同目录（独立验证程序）。
+fn face_candidates(module_dir: Option<&Path>, game_dir: &Path, name: &str) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    if let Some(module) = module_dir {
+        // 模块解压布局：<module>/mods/windows-x86_64/<dll>，字体在 <module>/mods/fonts。
+        paths.push(module.join("mods/fonts").join(name));
+        paths.push(module.join("fonts").join(name));
+        paths.push(module.join("assets/fonts").join(name));
+    }
+    paths.push(game_dir.join("data/fonts").join(name));
+    if let Some(exe_dir) = std::env::current_exe()
+        .ok()
+        .and_then(|path| path.parent().map(|dir| dir.to_path_buf()))
+    {
+        paths.push(exe_dir.join("fonts").join(name));
+        paths.push(exe_dir.join("data/fonts").join(name));
+    }
+    paths
 }
 
 /// CJK 回退字体：先 `NotoSansSC-Regular-*`，再 `NotoSansMerged-Regular-*`。

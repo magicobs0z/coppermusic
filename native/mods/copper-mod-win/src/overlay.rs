@@ -615,7 +615,7 @@ fn draw_shell<'a>(
     let mut changed = false;
     // 整个壳都吃掉点击，避免点面板时游戏也收到点击；标签项后登记，优先级更高。
     ctx.input.add_region(ID_SHELL, rect);
-    let outer = tokens.glass_light;
+    let outer = tokens.glass_window;
     shell::glass(ctx, rect, outer, 0.96, |ctx, content| {
         let top = Rect::new(content.x, content.y, content.w, tokens.control.h_sm);
         draw_topbar(ctx, top, mode, data);
@@ -638,7 +638,7 @@ fn draw_shell<'a>(
             if main_rect.w > 0.0 && main_rect.h > 0.0 {
                 ctx.set_tokens(dark);
                 ctx.set_opacity(main_alpha);
-                let inner = ctx.tokens.glass_dark;
+                let inner = ctx.tokens.glass_sidebar;
                 shell::glass_inset(ctx, main_rect, inner, 1.0, |ctx, page_rect| {
                     draw_page(ctx, page_rect, page, data, lyrics);
                 });
@@ -1278,13 +1278,13 @@ fn draw_widget<'a>(
     }
     if highlight {
         let tokens = *ctx.tokens;
-        ctx.stroke(rect, tokens.radius.lg, 1.0, tokens.accent);
+        ctx.stroke(rect, tokens.glass_window.radius, 1.0, tokens.accent);
     }
 }
 
 /// 歌曲信息：浅色玻璃 + 封面 + 标题 + 艺人。
 fn draw_track(ctx: &mut UiCtx, rect: Rect, data: &Data) {
-    let style = ctx.tokens.glass_light;
+    let style = ctx.tokens.glass_window;
     shell::glass(ctx, rect, style, 0.95, |ctx, content| {
         let tokens = *ctx.tokens;
         let cover = Rect::new(content.x, content.y, content.h, content.h);
@@ -1366,7 +1366,7 @@ fn draw_lyric(ctx: &mut UiCtx, rect: Rect, data: &Data, lyrics: &Lyrics) {
 
 /// 歌曲进度：浅色玻璃 + 当前时间 / 总时长 + 胶囊进度条。
 fn draw_progress(ctx: &mut UiCtx, rect: Rect, data: &Data) {
-    let style = ctx.tokens.glass_light;
+    let style = ctx.tokens.glass_window;
     shell::glass(ctx, rect, style, 0.95, |ctx, content| {
         let tokens = *ctx.tokens;
         let label_rect = Rect::new(

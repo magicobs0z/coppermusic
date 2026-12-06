@@ -31,34 +31,34 @@ impl Shadow {
     }
 }
 
-/// 玻璃材质：模糊层级、折射、纱层与描边。
+/// 玻璃材质：完整的液态玻璃参数组（参考 DangoMusic 的 `GlassStyle`）。
 ///
-/// `veil` 的符号决定材质档位：正值是深色玻璃（背景加深），负值是浅色玻璃
-/// （叠一层白纱，不加深、不压亮度上限）。组件只取令牌，不自己拼参数。
+/// 每一档玻璃自带圆角、染色、亮度上限、饱和度、磨砂、折射、斜面、色散、
+/// 高光与投影；组件只取令牌，不自己拼参数。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Glass {
-    /// 0 = 清透，1 = 完全采磨砂层（高斯模糊）。
+    /// 面板圆角。
+    pub radius: f32,
+    /// 染色（rgb）与染色强度（a）。
+    pub tint: Color,
+    /// 背景亮度上限：超过就整体压暗，保证白字在亮背景上可读。
+    pub max_luma: f32,
+    /// 背景饱和度增强。
+    pub saturation: f32,
+    /// 0 = 清透（轻度模糊），1 = 完全磨砂（重度模糊层）。
     pub frost: f32,
     /// 边缘折射位移，逻辑像素。
     pub refraction: f32,
-    /// 深色玻璃：背景加深强度；浅色玻璃：白纱强度（取负值）。
-    pub veil: f32,
-    /// 染色（rgb）与染色强度（a）。
-    pub tint: Color,
+    /// 透镜斜面宽度，逻辑像素。
+    pub bevel: f32,
+    /// 色散强度（边缘 RGB 分离）。
+    pub dispersion: f32,
+    /// 镜面高光强度。
+    pub highlight: f32,
+    /// 投影：扩散尺寸、向下偏移与浓度（只画在形状外侧）。
+    pub shadow: Shadow,
     /// 1 像素描边色。
     pub border: Color,
-}
-
-impl Glass {
-    pub const fn new(frost: f32, refraction: f32, veil: f32, tint: Color, border: Color) -> Self {
-        Self {
-            frost,
-            refraction,
-            veil,
-            tint,
-            border,
-        }
-    }
 }
 
 /// 圆角只有四档。
@@ -135,10 +135,12 @@ pub struct ThemeTokens {
     pub shadow_glass: Shadow,
     /// 无卡片内容（歌词、频谱）用的大面积浅阴影。
     pub shadow_soft: Shadow,
-    /// 深色玻璃：高斯模糊 + 轻度加深。
-    pub glass_dark: Glass,
-    /// 浅色玻璃：高斯模糊 + 白纱，不叠黑。
-    pub glass_light: Glass,
+    /// 窗口玻璃：页面壳外层（浅色、大圆角）。
+    pub glass_window: Glass,
+    /// 侧栏玻璃：壳内主页面（深色、稍小圆角）。
+    pub glass_sidebar: Glass,
+    /// 选中块 / 轻量浮层玻璃。
+    pub glass_selection: Glass,
     pub segment_track: Color,
     pub segment_thumb: Color,
     pub segment_thumb_ring: Color,
@@ -148,6 +150,55 @@ pub struct ThemeTokens {
     pub font: FontSize,
     pub duration: Duration,
 }
+
+/// 窗口玻璃：页面壳外层。浅色、大圆角、宽斜面，投影 36px。
+///
+/// 数值对齐 DangoMusic 的窗口玻璃：`maxLuma` 提高以适应浅色玻璃（否则亮背景会被压暗），
+/// 其余（斜面、折射、色散、饱和度）保持一致。
+const GLASS_WINDOW: Glass = Glass {
+    radius: 30.0,
+    tint: rgba(255, 255, 255, 0.22),
+    // 浅色玻璃不压暗背景（通透），只靠白纱与高光提亮。
+    max_luma: 1.0,
+    saturation: 1.35,
+    frost: 0.85,
+    refraction: 22.0,
+    bevel: 26.0,
+    dispersion: 0.30,
+    highlight: 1.0,
+    shadow: Shadow::new(14.0, 48.0, 0.45),
+    border: rgba(255, 255, 255, 0.55),
+};
+
+/// 侧栏玻璃：壳内主页面。深色染色 + 低亮度上限，白字在亮画面上也清楚。
+const GLASS_SIDEBAR: Glass = Glass {
+    radius: 22.0,
+    tint: rgba(14, 18, 24, 0.18),
+    max_luma: 0.38,
+    saturation: 1.45,
+    frost: 0.85,
+    refraction: 22.0,
+    bevel: 26.0,
+    dispersion: 0.30,
+    highlight: 1.0,
+    shadow: Shadow::new(10.0, 36.0, 0.30),
+    border: rgba(255, 255, 255, 0.12),
+};
+
+/// 选中块 / 轻量浮层玻璃：浅磨砂、短斜面、无投影。
+const GLASS_SELECTION: Glass = Glass {
+    radius: 12.0,
+    tint: rgba(255, 255, 255, 0.13),
+    max_luma: 0.48,
+    saturation: 1.50,
+    frost: 0.20,
+    refraction: 10.0,
+    bevel: 12.0,
+    dispersion: 0.35,
+    highlight: 1.1,
+    shadow: Shadow::new(0.0, 0.0, 0.0),
+    border: rgba(255, 255, 255, 0.20),
+};
 
 const RADIUS: Radius = Radius {
     sm: 6.0,
@@ -212,20 +263,9 @@ impl ThemeTokens {
             shadow_raised: [Shadow::new(1.0, 2.0, 0.35), Shadow::new(2.0, 8.0, 0.22)],
             shadow_glass: Shadow::new(12.0, 56.0, 0.55),
             shadow_soft: Shadow::new(0.0, 84.0, 0.24),
-            glass_dark: Glass::new(
-                1.0,
-                12.0,
-                0.20,
-                rgba(14, 18, 24, 0.38),
-                rgba(255, 255, 255, 0.10),
-            ),
-            glass_light: Glass::new(
-                1.0,
-                8.0,
-                -0.28,
-                rgba(255, 255, 255, 0.12),
-                rgba(255, 255, 255, 0.55),
-            ),
+            glass_window: GLASS_WINDOW,
+            glass_sidebar: GLASS_SIDEBAR,
+            glass_selection: GLASS_SELECTION,
             segment_track: rgba(255, 255, 255, 0.06),
             segment_thumb: hex(0x2a313b),
             segment_thumb_ring: rgba(255, 255, 255, 0.08),
@@ -264,20 +304,9 @@ impl ThemeTokens {
             shadow_raised: [Shadow::new(1.0, 2.0, 0.08), Shadow::new(2.0, 8.0, 0.06)],
             shadow_glass: Shadow::new(12.0, 56.0, 0.42),
             shadow_soft: Shadow::new(0.0, 84.0, 0.18),
-            glass_dark: Glass::new(
-                1.0,
-                12.0,
-                0.20,
-                rgba(14, 18, 24, 0.38),
-                rgba(255, 255, 255, 0.10),
-            ),
-            glass_light: Glass::new(
-                1.0,
-                8.0,
-                -0.28,
-                rgba(255, 255, 255, 0.12),
-                rgba(255, 255, 255, 0.55),
-            ),
+            glass_window: GLASS_WINDOW,
+            glass_sidebar: GLASS_SIDEBAR,
+            glass_selection: GLASS_SELECTION,
             segment_track: rgba(31, 35, 40, 0.06),
             segment_thumb: hex(0xffffff),
             segment_thumb_ring: rgba(31, 35, 40, 0.04),
@@ -343,8 +372,9 @@ mod tests {
         assert_eq!(dark.font, light.font);
         assert_eq!(dark.duration, light.duration);
         // 玻璃材质与投影尺寸同样不随模式变化（投影浓度可以按模式不同）。
-        assert_eq!(dark.glass_dark, light.glass_dark);
-        assert_eq!(dark.glass_light, light.glass_light);
+        assert_eq!(dark.glass_window, light.glass_window);
+        assert_eq!(dark.glass_sidebar, light.glass_sidebar);
+        assert_eq!(dark.glass_selection, light.glass_selection);
         for (a, b) in [
             (dark.shadow_glass, light.shadow_glass),
             (dark.shadow_soft, light.shadow_soft),
@@ -355,15 +385,26 @@ mod tests {
     }
 
     #[test]
-    fn glass_tables_split_light_and_dark() {
+    fn glass_presets_follow_the_reference() {
         let tokens = ThemeTokens::dark();
-        assert!(tokens.glass_dark.veil > 0.0, "深色玻璃应加深背景");
-        assert!(tokens.glass_light.veil < 0.0, "浅色玻璃应叠白纱而不是黑");
-        assert_eq!(tokens.glass_dark.frost, 1.0, "两档都应是高斯模糊层");
-        assert_eq!(tokens.glass_light.frost, 1.0);
-        // 浅色玻璃的染色与描边都必须是白色系，不能带黑。
-        let tint = tokens.glass_light.tint.0;
-        assert!(tint[0] > 0.9 && tint[1] > 0.9 && tint[2] > 0.9, "浅色玻璃染色应接近白");
+        // 三档玻璃各自参数不同，层次才有区分。
+        assert!(tokens.glass_window.radius > tokens.glass_sidebar.radius);
+        assert!(tokens.glass_sidebar.radius > tokens.glass_selection.radius);
+        // 窗口玻璃是浅色的（白染色），侧栏是深色的（低亮度上限）。
+        assert!(tokens.glass_window.tint.0[0] > 0.9);
+        assert!(tokens.glass_window.max_luma > tokens.glass_sidebar.max_luma);
+        // 选中块不投影。
+        assert_eq!(tokens.glass_selection.shadow.blur, 0.0);
+        // 斜面必须明显宽于折射位移，否则没有透镜厚度感。
+        for style in [
+            tokens.glass_window,
+            tokens.glass_sidebar,
+            tokens.glass_selection,
+        ] {
+            assert!(style.bevel > style.refraction * 0.5, "斜面宽度应覆盖折射范围");
+            assert!(style.saturation >= 1.2, "饱和度需要提升，否则背景发灰");
+            assert!(style.dispersion >= 0.2, "色散需要可见");
+        }
         // 大面积投影必须明显大于常规阴影，否则看不见。
         assert!(tokens.shadow_glass.blur > tokens.shadow.blur * 2.0);
         assert!(tokens.shadow_soft.blur > tokens.shadow_glass.blur);

@@ -99,11 +99,8 @@ pub fn inner_card_raised<'a>(
     content(ctx, rect.inset(tokens.space.s2));
 }
 
-/// 液态玻璃面板：游戏内浮层用。材质参数全部来自令牌的 [`Glass`]，
-/// 组件自己只负责投影、模糊图元与 1 像素描边的顺序。
-///
-/// - 深色玻璃（`glass_dark`）：高斯模糊 + 轻度加深；
-/// - 浅色玻璃（`glass_light`）：高斯模糊 + 白纱，不叠黑。
+/// 液态玻璃面板：游戏内浮层用。材质参数（圆角、染色、亮度上限、饱和度、磨砂、
+/// 折射、斜面、色散、高光、投影）全部来自 [`Glass`]，组件只负责图元顺序。
 pub fn glass<'a>(
     ctx: &mut UiCtx<'a>,
     rect: Rect,
@@ -112,24 +109,27 @@ pub fn glass<'a>(
     content: impl FnOnce(&mut UiCtx<'a>, Rect),
 ) {
     let tokens = *ctx.tokens;
-    let radius = tokens.radius.lg;
-    let shadow = tokens.shadow_glass;
+    let radius = style.radius;
+    let shadow = style.shadow;
     ctx.shadow(rect, radius, shadow.offset_y, shadow.blur, shadow.alpha);
     ctx.list.push_blur(PaintBlur {
         rect,
         radius,
         frost: style.frost,
         refraction: style.refraction,
-        veil: style.veil,
+        bevel: style.bevel,
+        dispersion: style.dispersion,
+        max_luma: style.max_luma,
+        saturation: style.saturation,
         tint: style.tint,
         opacity: opacity * ctx.opacity,
-        highlight: 0.0,
+        highlight: style.highlight,
     });
     ctx.stroke(rect, radius, 1.0, style.border);
     content(ctx, rect.inset(tokens.space.s4));
 }
 
-/// 壳内玻璃面板：模糊 + 纱层 + 描边，但不投影（投影属于外层壳）。
+/// 壳内玻璃面板：模糊 + 染色 + 描边，但不投影（投影属于外层壳）。
 pub fn glass_inset<'a>(
     ctx: &mut UiCtx<'a>,
     rect: Rect,
@@ -138,16 +138,19 @@ pub fn glass_inset<'a>(
     content: impl FnOnce(&mut UiCtx<'a>, Rect),
 ) {
     let tokens = *ctx.tokens;
-    let radius = tokens.radius.lg;
+    let radius = style.radius;
     ctx.list.push_blur(PaintBlur {
         rect,
         radius,
         frost: style.frost,
         refraction: style.refraction,
-        veil: style.veil,
+        bevel: style.bevel,
+        dispersion: style.dispersion,
+        max_luma: style.max_luma,
+        saturation: style.saturation,
         tint: style.tint,
         opacity: opacity * ctx.opacity,
-        highlight: 0.0,
+        highlight: style.highlight,
     });
     ctx.stroke(rect, radius, 1.0, style.border);
     content(ctx, rect.inset(tokens.space.s4));
@@ -173,7 +176,7 @@ mod tests {
         let mut content_rect = Rect::new(0.0, 0.0, 0.0, 0.0);
         {
             let mut ctx = harness.ctx(Pointer::idle());
-            let style = ctx.tokens.glass_dark;
+            let style = ctx.tokens.glass_window;
             match what {
                 "shell" => page_shell(&mut ctx, rect, |_, inner| content_rect = inner),
                 "large" => large_card(&mut ctx, rect, |_, inner| content_rect = inner),
@@ -259,7 +262,7 @@ mod tests {
         let rect = Rect::new(10.0, 10.0, 200.0, 120.0);
         {
             let mut ctx = harness.ctx(Pointer::idle());
-            let style = ctx.tokens.glass_light;
+            let style = ctx.tokens.glass_window;
             glass(&mut ctx, rect, style, 0.9, |_, _| {});
         }
         harness.finish(Pointer::idle());
@@ -272,8 +275,9 @@ mod tests {
                 _ => None,
             })
             .expect("玻璃面板应产生模糊图元");
-        assert_eq!(blur.frost, 1.0, "玻璃应是高斯模糊层");
-        assert!(blur.veil < 0.0, "浅色玻璃不叠黑");
+        assert_eq!(blur.frost, 0.85, "窗口玻璃应是磨砂层");
+        assert!(blur.dispersion >= 0.2, "色散参数应透传到图元");
+        assert!(blur.bevel > 0.0 && blur.max_luma > 0.0);
         assert!((blur.opacity - 0.9).abs() < 1e-6);
         let (shadows, borders) = count_shell_layers(&harness.list);
         assert_eq!(borders, 1);
@@ -281,12 +285,12 @@ mod tests {
     }
 
     #[test]
-    fn dark_glass_veils_the_backdrop() {
+    fn sidebar_glass_caps_the_backdrop_luma() {
         let mut harness = Harness::new();
         let rect = Rect::new(10.0, 10.0, 200.0, 120.0);
         {
             let mut ctx = harness.ctx(Pointer::idle());
-            let style = ctx.tokens.glass_dark;
+            let style = ctx.tokens.glass_sidebar;
             glass(&mut ctx, rect, style, 1.0, |_, _| {});
         }
         let blur = harness
@@ -298,7 +302,11 @@ mod tests {
                 _ => None,
             })
             .expect("玻璃面板应产生模糊图元");
-        assert!(blur.veil > 0.0 && blur.veil < 0.3, "深色玻璃只轻度加深");
+        assert!(
+            blur.max_luma <= 0.40,
+            "侧栏玻璃应压低背景亮度上限，白字才清楚"
+        );
+        assert!(blur.saturation >= 1.3, "侧栏玻璃应提升饱和度");
     }
 
     #[test]

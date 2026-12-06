@@ -205,43 +205,23 @@ impl<'a> UiCtx<'a> {
         self.text_line(text, rect.right() - metrics.width, top, size, color, None)
     }
 
-    /// 投影：只画在矩形外侧的一圈圈圆角环，越远越淡。
-    ///
-    /// 用环而不是整块填充，玻璃面板内部不会被自己的投影压黑（浅色玻璃不能叠黑）。
-    /// 相邻两环各向内多铺半圈，保证环与环之间没有缝；`offset_y` 通过向下多扩一圈
-    /// 实现方向感，环始终落在矩形之外。
+    /// 投影：着色器按 SDF 只画在形状外侧，内部不会被压暗。
     pub fn shadow(&mut self, rect: Rect, radius: f32, offset_y: f32, blur: f32, alpha: f32) {
-        const RINGS: usize = 12;
         let alpha = alpha * self.opacity;
         if alpha <= 0.0 || blur <= 0.0 {
             return;
         }
-        let step = blur / RINGS as f32;
-        for ring in 0..RINGS {
-            let grow = step * (ring + 1) as f32;
-            let previous = grow - step;
-            let falloff = 1.0 - previous / blur;
-            let ring_alpha = alpha * falloff * falloff;
-            if ring_alpha <= 0.002 {
-                continue;
-            }
-            // 第一环只铺自己那一圈，其余各向内多铺一圈，与前一环衔接。
-            let width = if ring == 0 { step } else { step * 2.0 };
-            let extra = offset_y * (ring + 1) as f32 / RINGS as f32;
-            self.list.push_rect(PaintRect {
-                rect: Rect::new(
-                    rect.x - grow,
-                    rect.y - grow,
-                    rect.w + grow * 2.0,
-                    rect.h + grow * 2.0 + extra,
-                ),
-                radius: [radius + grow; 4],
-                color: Color::TRANSPARENT,
-                border_width: width,
-                border_color: Color([0.0, 0.0, 0.0, ring_alpha]),
-                shadow: 0.0,
-            });
-        }
+        self.list.push_rect(PaintRect {
+            rect,
+            radius: [radius; 4],
+            color: Color::TRANSPARENT,
+            border_width: 0.0,
+            border_color: Color::TRANSPARENT,
+            shadow: blur,
+            shadow_alpha: alpha,
+            shadow_offset: [0.0, offset_y],
+            shadow_outside: true,
+        });
     }
 
     /// 图标：在矩形内居中绘制，尺寸取短边。
@@ -276,6 +256,9 @@ impl<'a> UiCtx<'a> {
             border_width: width,
             border_color: color,
             shadow: 0.0,
+            shadow_alpha: 0.0,
+            shadow_offset: [0.0, 0.0],
+            shadow_outside: true,
         });
     }
 
@@ -363,14 +346,10 @@ pub(crate) mod testing {
         let mut borders = 0;
         for primitive in list.primitives() {
             if let crate::Primitive::Rect(rect) = primitive {
-                if rect.border_width <= 0.0 {
-                    continue;
-                }
-                let color = rect.border_color.0;
-                let black = color[0] == 0.0 && color[1] == 0.0 && color[2] == 0.0 && color[3] > 0.0;
-                if black {
+                if rect.shadow > 0.0 && rect.shadow_alpha > 0.0 {
                     shadows += 1;
-                } else {
+                }
+                if rect.border_width > 0.0 {
                     borders += 1;
                 }
             }

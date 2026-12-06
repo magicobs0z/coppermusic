@@ -196,6 +196,18 @@ function collectEntries({ manifest, frontendDist, backends, mods }) {
   // loads it through the module's injection registration; it is never copied
   // into a game instance by the packager.
   for (const mod of mods) entries.push({ ...mod, required: true });
+
+  // 模组自绘 UI 的字体资源（Inter，OFL 许可）：解压到 <module>/mods/fonts。
+  const modFonts = join(sourceRoot, "native/mods/copper-mod-win/assets/fonts");
+  if (isNonEmptyDir(modFonts)) {
+    for (const rel of listFilesRecursive(modFonts)) {
+      entries.push({
+        zipPath: posix.join("mods/fonts", rel),
+        absPath: join(modFonts, rel.replace(/\//g, sep)),
+        required: true,
+      });
+    }
+  }
   return entries;
 }
 

@@ -102,7 +102,14 @@ pub struct PaintRect {
     pub color: Color,
     pub border_width: f32,
     pub border_color: Color,
+    /// 投影扩散尺寸；0 表示不投影。
     pub shadow: f32,
+    /// 投影浓度。
+    pub shadow_alpha: f32,
+    /// 投影偏移（x 向右、y 向下）。
+    pub shadow_offset: [f32; 2],
+    /// 是否只把投影画在形状外侧（true = 像 CSS box-shadow，内部不被压暗）。
+    pub shadow_outside: bool,
 }
 
 impl PaintRect {
@@ -114,6 +121,9 @@ impl PaintRect {
             border_width: 0.0,
             border_color: Color::TRANSPARENT,
             shadow: 0.0,
+            shadow_alpha: 0.0,
+            shadow_offset: [0.0, 0.0],
+            shadow_outside: true,
         }
     }
 }
@@ -143,8 +153,8 @@ pub struct PaintText {
     pub glyphs: Vec<Glyph>,
 }
 
-/// 液态玻璃背景。后端采样两级模糊背景，按圆角 SDF 裁切并做染色、纱层、
-/// 边缘折射与镜面高光。
+/// 液态玻璃背景。后端采样两级模糊背景，按圆角 SDF 裁切并做染色、亮度上限、
+/// 饱和度、斜面折射、色散与镜面高光。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PaintBlur {
     pub rect: Rect,
@@ -153,12 +163,18 @@ pub struct PaintBlur {
     pub frost: f32,
     /// 边缘折射位移，逻辑像素。
     pub refraction: f32,
-    /// 纱层强度：正值加深背景（深色玻璃），负值叠白纱（浅色玻璃）。
-    pub veil: f32,
+    /// 透镜斜面宽度，逻辑像素。
+    pub bevel: f32,
+    /// 色散强度（边缘 RGB 分离）。
+    pub dispersion: f32,
+    /// 背景亮度上限。
+    pub max_luma: f32,
+    /// 背景饱和度增强。
+    pub saturation: f32,
     /// rgb 染色，a 为染色强度。
     pub tint: Color,
     pub opacity: f32,
-    /// 高光扫光相位偏移，0..1。
+    /// 高光强度。
     pub highlight: f32,
 }
 
@@ -315,11 +331,25 @@ impl DrawList {
                     } else {
                         rect.color
                     };
+                    // 阴影画在形状外侧，quad 必须外扩，否则会被裁掉。
+                    let shadow_pad = if rect.shadow > 0.0 {
+                        rect.shadow
+                            + rect.shadow_offset[0].abs().max(rect.shadow_offset[1].abs())
+                    } else {
+                        0.0
+                    };
+                    let pad = shadow_pad + rect.border_width;
+                    let quad = Rect::new(
+                        rect.rect.x - pad,
+                        rect.rect.y - pad,
+                        rect.rect.w + pad * 2.0,
+                        rect.rect.h + pad * 2.0,
+                    );
                     emit_quad(
                         vertices,
                         indices,
-                        rect.rect,
-                        [0.0, 0.0, 0.0, 0.0],
+                        quad,
+                        [rect.shadow_offset[0], 0.0, 0.0, 0.0],
                         color,
                         [
                             rect.rect.x + rect.rect.w * 0.5,
@@ -328,7 +358,12 @@ impl DrawList {
                             rect.border_width,
                         ],
                         [rect.rect.w * 0.5, rect.rect.h * 0.5],
-                        [0.0; 4],
+                        [
+                            rect.shadow,
+                            rect.shadow_offset[1],
+                            rect.shadow_alpha,
+                            if rect.shadow_outside { 1.0 } else { 0.0 },
+                        ],
                         &mut current,
                         &mut batches,
                         BatchKind::Ui,
@@ -341,7 +376,7 @@ impl DrawList {
                         vertices,
                         indices,
                         blur.rect,
-                        [0.0, 0.0, 0.0, 0.0],
+                        [blur.max_luma, blur.saturation, 0.0, 0.0],
                         blur.tint,
                         [
                             blur.rect.x + blur.rect.w * 0.5,
@@ -350,7 +385,7 @@ impl DrawList {
                             blur.frost,
                         ],
                         [blur.rect.w * 0.5, blur.rect.h * 0.5],
-                        [blur.refraction, blur.veil, blur.opacity, blur.highlight],
+                        [blur.refraction, blur.bevel, blur.dispersion, blur.opacity],
                         &mut current,
                         &mut batches,
                         BatchKind::Blur,

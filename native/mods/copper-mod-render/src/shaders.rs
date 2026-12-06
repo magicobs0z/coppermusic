@@ -56,6 +56,7 @@ struct VSOut {
     float4 color  : COLOR0;
     float4 params : TEXCOORD2;
     float2 extra  : TEXCOORD3;
+    float4 misc   : TEXCOORD4;
 };
 
 float rounded_box(float2 p, float2 half_size, float radius) {
@@ -68,7 +69,8 @@ float4 PSMain(VSOut input) : SV_TARGET {
     float2 local = input.pix - input.params.xy;
     float d = rounded_box(local, input.extra, radius);
     float aa = max(fwidth(d), 0.0001);
-    float fill = saturate(1.0 - d / aa);
+    float shape = saturate(1.0 - d / aa);
+    float fill = shape;
     float border = input.params.w;
     float4 color = input.color;
     if (border > 0.0) {
@@ -77,7 +79,22 @@ float4 PSMain(VSOut input) : SV_TARGET {
         fill = band;
     }
     color.a *= fill;
-    return color;
+
+    // 外阴影（SDF）：misc = (扩散尺寸, 偏移 y, 浓度, 是否只画外侧)。
+    float4 shadow = float4(0.0, 0.0, 0.0, 0.0);
+    float shadow_size = input.misc.x;
+    if (shadow_size > 0.0 && input.misc.z > 0.0) {
+        float2 offset = float2(input.uv.x, input.misc.y);
+        float sd = rounded_box(local - offset, input.extra, radius);
+        float smear = saturate(1.0 - sd / shadow_size);
+        smear = smear * smear * (3.0 - 2.0 * smear);
+        float outside = lerp(1.0, shape, saturate(input.misc.w));
+        shadow.a = smear * input.misc.z * outside;
+    }
+
+    float out_alpha = shadow.a + color.a * (1.0 - shadow.a);
+    float3 out_rgb = (color.rgb * color.a * (1.0 - shadow.a)) / max(out_alpha, 1e-4);
+    return float4(out_rgb, out_alpha);
 }
 "#;
 
@@ -186,8 +203,10 @@ float4 PSMain(VSOut input) : SV_TARGET {
 }
 "#;
 
-/// 液态玻璃：采样 soft/frost 两级模糊背景，圆角 SDF 裁切，边缘折射 + 色散、
-/// 纱层（`misc.y` 为正时加深背景，为负时叠白纱）、染色、顶部柔光、扫光与镜面边缘高光。
+/// 液态玻璃：采样 soft/frost 两级模糊背景，圆角 SDF 裁切，斜面折射 + 色散、
+/// 亮度上限 + 饱和度、染色、顶部柔光与镜面边缘高光（参数对齐 DangoMusic）。
+///
+/// `uv = (亮度上限, 饱和度, 高光强度, -)`，`misc = (折射, 斜面, 色散, 不透明度)`。
 pub const HLSL_GLASS_PS: &str = r#"
 Texture2D soft_tex : register(t0);
 Texture2D frost_tex : register(t1);
@@ -231,7 +250,7 @@ float4 PSMain(VSOut input) : SV_TARGET {
         discard;
     }
 
-    // SDF 梯度近似表面法线，用于透镜折射与边缘受光。
+    // SDF 梯度近似表面法线，用于斜面折射与边缘受光。
     const float e = 1.0;
     float2 g = float2(
         sd_round_box(p + float2(e, 0.0), half_size, radius) - sd_round_box(p - float2(e, 0.0), half_size, radius),
@@ -239,53 +258,43 @@ float4 PSMain(VSOut input) : SV_TARGET {
     );
     float2 n = length(g) > 1e-5 ? normalize(g) : float2(0.0, 0.0);
 
-    float bevel = max(min(18.0, min(half_size.x, half_size.y) * 0.5), 0.001);
-    float edge = saturate(1.0 + min(d, 0.0) / bevel);
+    // 斜面：只在边缘附近弯曲，bend 用平方衰减，玻璃才有厚度感。
+    float bevel = max(min(input.misc.y, min(half_size.x, half_size.y)), 0.001);
+    float t = saturate(-d / bevel);
+    float edge = 1.0 - t;
     float bend = edge * edge;
 
     float2 uv = saturate(input.pix / viewport);
     float2 offset = -n * bend * input.misc.x / viewport;
-    const float dispersion = 0.012;
+    float dispersion = input.misc.z;
     float frost = saturate(input.params.w);
     float3 col;
     col.r = backdrop(uv + offset * (1.0 + dispersion), frost).r;
     col.g = backdrop(uv + offset, frost).g;
     col.b = backdrop(uv + offset * (1.0 - dispersion), frost).b;
 
-    // 饱和度提升；深色玻璃（veil >= 0）加深并压亮度上限，保证白字可读；
-    // 浅色玻璃（veil < 0）只叠一层白纱，不叠黑。
+    // 饱和度提升 + 亮度上限钳制（不是乘法压暗，避免去饱和）。
     float luma = dot(col, float3(0.2126, 0.7152, 0.0722));
-    col = max(lerp(luma.xxx, col, 1.18), 0.0);
-    float veil = input.misc.y;
-    if (veil >= 0.0) {
-        col *= (1.0 - saturate(veil));
-        float luma2 = dot(col, float3(0.2126, 0.7152, 0.0722));
-        if (luma2 > 0.78) {
-            col *= 0.78 / luma2;
-        }
-    } else {
-        col = lerp(col, float3(1.0, 1.0, 1.0), saturate(-veil));
+    col = max(lerp(luma.xxx, col, max(input.uv.y, 1.0)), 0.0);
+    float cap = max(input.uv.x, 0.02);
+    luma = dot(col, float3(0.2126, 0.7152, 0.0722));
+    if (luma > cap) {
+        col *= cap / luma;
     }
     col = lerp(col, input.color.rgb, saturate(input.color.a));
 
+    // 顶部柔光 + 镜面边缘高光。
     float fy = saturate((p.y + half_size.y) / max(half_size.y * 2.0, 1.0));
-    col += 0.045 * (1.0 - fy);
+    col += 0.05 * (1.0 - fy);
 
-    // 缓慢横向扫过的镜面光带。
-    float phase = frac(time * 0.10 + input.misc.w);
-    float sweep = frac((p.x * 0.8 + p.y * 0.35) / (max(half_size.x * 2.0, 1.0) * 1.4) - phase + 1.0);
-    float band = 1.0 - smoothstep(0.0, 0.09, abs(sweep - 0.5));
-    col += 0.05 * band * (1.0 - fy);
-
-    // 左上主光 rim + 内侧柔光。
     float3 L = normalize(float3(-0.55, -0.83, 0.2));
     float facing = dot(float3(n, 0.4), L);
     float light = max(facing, 0.0) + 0.35 * max(-facing, 0.0);
-    float rim = 1.0 - smoothstep(0.0, 1.6, -d);
-    float inner = pow(edge, 4.0) * 0.10;
-    col += saturate(rim * (0.10 + 0.72 * light) + inner * (0.2 + 0.8 * light));
+    float rim = 1.0 - smoothstep(0.0, 1.4, -d);
+    float inner = pow(edge, 4.0) * 0.14;
+    col += saturate(rim * (0.10 + 0.75 * light) + inner * (0.25 + 0.75 * light));
 
-    return float4(saturate(col), mask * saturate(input.misc.z));
+    return float4(saturate(col), mask * saturate(input.misc.w));
 }
 "#;
 
@@ -327,6 +336,7 @@ in vec2 v_uv;
 in vec4 v_color;
 in vec4 v_params;
 in vec2 v_extra;
+in vec4 v_misc;
 out vec4 frag_color;
 
 float rounded_box(vec2 p, vec2 half_size, float radius) {
@@ -339,14 +349,31 @@ void main() {
     vec2 local = v_pix - v_params.xy;
     float d = rounded_box(local, v_extra, radius);
     float aa = max(fwidth(d), 0.0001);
-    float fill = clamp(1.0 - d / aa, 0.0, 1.0);
+    float shape = clamp(1.0 - d / aa, 0.0, 1.0);
+    float fill = shape;
     float border = v_params.w;
+    vec4 color = v_color;
     if (border > 0.0) {
         // 纯描边：只画内描边环，内部不填充。
         float band = clamp(1.0 - abs(d + border * 0.5) / max(border * 0.5, 0.0001), 0.0, 1.0);
         fill = band;
     }
-    frag_color = vec4(v_color.rgb, v_color.a * fill);
+    color.a *= fill;
+
+    // 外阴影（SDF）：misc = (扩散尺寸, 偏移 y, 浓度, 是否只画外侧)。
+    float shadow_alpha = 0.0;
+    if (v_misc.x > 0.0 && v_misc.z > 0.0) {
+        vec2 offset = vec2(v_uv.x, v_misc.y);
+        float sd = rounded_box(local - offset, v_extra, radius);
+        float smear = clamp(1.0 - sd / v_misc.x, 0.0, 1.0);
+        smear = smear * smear * (3.0 - 2.0 * smear);
+        float outside = mix(1.0, shape, clamp(v_misc.w, 0.0, 1.0));
+        shadow_alpha = smear * v_misc.z * outside;
+    }
+
+    float out_alpha = shadow_alpha + color.a * (1.0 - shadow_alpha);
+    vec3 out_rgb = (color.rgb * color.a * (1.0 - shadow_alpha)) / max(out_alpha, 1e-4);
+    frag_color = vec4(out_rgb, out_alpha);
 }
 "#;
 
@@ -474,13 +501,14 @@ void main() {
     );
     vec2 n = length(g) > 1e-5 ? normalize(g) : vec2(0.0);
 
-    float bevel = max(min(18.0, min(half_size.x, half_size.y) * 0.5), 0.001);
-    float edge = clamp(1.0 + min(d, 0.0) / bevel, 0.0, 1.0);
+    float bevel = max(min(v_misc.y, min(half_size.x, half_size.y)), 0.001);
+    float t = clamp(-d / bevel, 0.0, 1.0);
+    float edge = 1.0 - t;
     float bend = edge * edge;
 
     vec2 uv = clamp(v_pix / u_viewport, vec2(0.0), vec2(1.0));
     vec2 offset = -n * bend * v_misc.x / u_viewport;
-    const float dispersion = 0.012;
+    float dispersion = v_misc.z;
     float frost = clamp(v_params.w, 0.0, 1.0);
     vec3 col;
     col.r = backdrop(uv + offset * (1.0 + dispersion), frost).r;
@@ -488,33 +516,23 @@ void main() {
     col.b = backdrop(uv + offset * (1.0 - dispersion), frost).b;
 
     float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
-    col = max(mix(vec3(luma), col, 1.18), 0.0);
-    float veil = v_misc.y;
-    if (veil >= 0.0) {
-        col *= (1.0 - clamp(veil, 0.0, 1.0));
-        float luma2 = dot(col, vec3(0.2126, 0.7152, 0.0722));
-        if (luma2 > 0.78) col *= 0.78 / luma2;
-    } else {
-        col = mix(col, vec3(1.0), clamp(-veil, 0.0, 1.0));
-    }
+    col = max(mix(vec3(luma), col, max(v_uv.y, 1.0)), 0.0);
+    float cap = max(v_uv.x, 0.02);
+    luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
+    if (luma > cap) col *= cap / luma;
     col = mix(col, v_color.rgb, clamp(v_color.a, 0.0, 1.0));
 
     float fy = clamp((p.y + half_size.y) / max(half_size.y * 2.0, 1.0), 0.0, 1.0);
-    col += vec3(0.045 * (1.0 - fy));
-
-    float phase = fract(u_time * 0.10 + v_misc.w);
-    float sweep = fract((p.x * 0.8 + p.y * 0.35) / (max(half_size.x * 2.0, 1.0) * 1.4) - phase + 1.0);
-    float band = 1.0 - smoothstep(0.0, 0.09, abs(sweep - 0.5));
-    col += vec3(0.05 * band * (1.0 - fy));
+    col += vec3(0.05 * (1.0 - fy));
 
     vec3 L = normalize(vec3(-0.55, -0.83, 0.2));
     float facing = dot(vec3(n, 0.4), L);
     float light = max(facing, 0.0) + 0.35 * max(-facing, 0.0);
-    float rim = 1.0 - smoothstep(0.0, 1.6, -d);
-    float inner = pow(edge, 4.0) * 0.10;
-    col += vec3(clamp(rim * (0.10 + 0.72 * light) + inner * (0.2 + 0.8 * light), 0.0, 1.0));
+    float rim = 1.0 - smoothstep(0.0, 1.4, -d);
+    float inner = pow(edge, 4.0) * 0.14;
+    col += vec3(clamp(rim * (0.10 + 0.75 * light) + inner * (0.25 + 0.75 * light), 0.0, 1.0));
 
-    frag_color = vec4(clamp(col, 0.0, 1.0), mask * clamp(v_misc.z, 0.0, 1.0));
+    frag_color = vec4(clamp(col, 0.0, 1.0), mask * clamp(v_misc.w, 0.0, 1.0));
 }
 "#;
 
@@ -557,13 +575,14 @@ void main() {
     );
     vec2 n = length(g) > 1e-5 ? normalize(g) : vec2(0.0);
 
-    float bevel = max(min(18.0, min(half_size.x, half_size.y) * 0.5), 0.001);
-    float edge = clamp(1.0 + min(d, 0.0) / bevel, 0.0, 1.0);
+    float bevel = max(min(v_misc.y, min(half_size.x, half_size.y)), 0.001);
+    float t = clamp(-d / bevel, 0.0, 1.0);
+    float edge = 1.0 - t;
     float bend = edge * edge;
 
     vec2 uv = clamp(v_pix / u_viewport, vec2(0.0), vec2(1.0));
     vec2 offset = -n * bend * v_misc.x / u_viewport;
-    const float dispersion = 0.012;
+    float dispersion = v_misc.z;
     float frost = clamp(v_params.w, 0.0, 1.0);
     vec3 col;
     col.r = backdrop(uv + offset * (1.0 + dispersion), frost).r;
@@ -571,33 +590,23 @@ void main() {
     col.b = backdrop(uv + offset * (1.0 - dispersion), frost).b;
 
     float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
-    col = max(mix(vec3(luma), col, 1.18), 0.0);
-    float veil = v_misc.y;
-    if (veil >= 0.0) {
-        col *= (1.0 - clamp(veil, 0.0, 1.0));
-        float luma2 = dot(col, vec3(0.2126, 0.7152, 0.0722));
-        if (luma2 > 0.78) col *= 0.78 / luma2;
-    } else {
-        col = mix(col, vec3(1.0), clamp(-veil, 0.0, 1.0));
-    }
+    col = max(mix(vec3(luma), col, max(v_uv.y, 1.0)), 0.0);
+    float cap = max(v_uv.x, 0.02);
+    luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
+    if (luma > cap) col *= cap / luma;
     col = mix(col, v_color.rgb, clamp(v_color.a, 0.0, 1.0));
 
     float fy = clamp((p.y + half_size.y) / max(half_size.y * 2.0, 1.0), 0.0, 1.0);
-    col += vec3(0.045 * (1.0 - fy));
-
-    float phase = fract(u_time * 0.10 + v_misc.w);
-    float sweep = fract((p.x * 0.8 + p.y * 0.35) / (max(half_size.x * 2.0, 1.0) * 1.4) - phase + 1.0);
-    float band = 1.0 - smoothstep(0.0, 0.09, abs(sweep - 0.5));
-    col += vec3(0.05 * band * (1.0 - fy));
+    col += vec3(0.05 * (1.0 - fy));
 
     vec3 L = normalize(vec3(-0.55, -0.83, 0.2));
     float facing = dot(vec3(n, 0.4), L);
     float light = max(facing, 0.0) + 0.35 * max(-facing, 0.0);
-    float rim = 1.0 - smoothstep(0.0, 1.6, -d);
-    float inner = pow(edge, 4.0) * 0.10;
-    col += vec3(clamp(rim * (0.10 + 0.72 * light) + inner * (0.2 + 0.8 * light), 0.0, 1.0));
+    float rim = 1.0 - smoothstep(0.0, 1.4, -d);
+    float inner = pow(edge, 4.0) * 0.14;
+    col += vec3(clamp(rim * (0.10 + 0.75 * light) + inner * (0.25 + 0.75 * light), 0.0, 1.0));
 
-    frag_color = vec4(clamp(col, 0.0, 1.0), mask * clamp(v_misc.z, 0.0, 1.0));
+    frag_color = vec4(clamp(col, 0.0, 1.0), mask * clamp(v_misc.w, 0.0, 1.0));
 }
 "#;
 
@@ -635,6 +644,7 @@ in vec2 v_uv;
 in vec4 v_color;
 in vec4 v_params;
 in vec2 v_extra;
+in vec4 v_misc;
 out vec4 frag_color;
 float rounded_box(vec2 p, vec2 half_size, float radius) {
     vec2 q = abs(p) - half_size + radius;
@@ -645,14 +655,31 @@ void main() {
     vec2 local = v_pix - v_params.xy;
     float d = rounded_box(local, v_extra, radius);
     float aa = max(fwidth(d), 0.0001);
-    float fill = clamp(1.0 - d / aa, 0.0, 1.0);
+    float shape = clamp(1.0 - d / aa, 0.0, 1.0);
+    float fill = shape;
     float border = v_params.w;
+    vec4 color = v_color;
     if (border > 0.0) {
         // 纯描边：只画内描边环，内部不填充。
         float band = clamp(1.0 - abs(d + border * 0.5) / max(border * 0.5, 0.0001), 0.0, 1.0);
         fill = band;
     }
-    frag_color = vec4(v_color.rgb, v_color.a * fill);
+    color.a *= fill;
+
+    // 外阴影（SDF）：misc = (扩散尺寸, 偏移 y, 浓度, 是否只画外侧)。
+    float shadow_alpha = 0.0;
+    if (v_misc.x > 0.0 && v_misc.z > 0.0) {
+        vec2 offset = vec2(v_uv.x, v_misc.y);
+        float sd = rounded_box(local - offset, v_extra, radius);
+        float smear = clamp(1.0 - sd / v_misc.x, 0.0, 1.0);
+        smear = smear * smear * (3.0 - 2.0 * smear);
+        float outside = mix(1.0, shape, clamp(v_misc.w, 0.0, 1.0));
+        shadow_alpha = smear * v_misc.z * outside;
+    }
+
+    float out_alpha = shadow_alpha + color.a * (1.0 - shadow_alpha);
+    vec3 out_rgb = (color.rgb * color.a * (1.0 - shadow_alpha)) / max(out_alpha, 1e-4);
+    frag_color = vec4(out_rgb, out_alpha);
 }
 "#;
 
