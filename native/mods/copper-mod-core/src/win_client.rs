@@ -4,7 +4,7 @@ use crate::descriptor::ChannelInfo;
 use player_ipc::{
     ring::{RingProducer, RING_LAYOUT_BYTES},
     CommandV1, CoverImage, LyricLineData, StateSnapshot, COVER_BYTES, LYRIC_BYTES, RING_BYTES,
-    STATE_BYTES,
+    STATE_BYTES, THEME_BYTES,
 };
 use std::sync::Mutex;
 use std::time::Duration;
@@ -68,6 +68,8 @@ pub struct WinClient {
     state: Mapping,
     lyric: Mapping,
     cover: Mapping,
+    /// 主题块：后端未提供时为 `None`，模组回退内置令牌表。
+    theme: Option<Mapping>,
     _command: Mapping,
     state_event: HANDLE,
     command_event: HANDLE,
@@ -82,6 +84,10 @@ impl WinClient {
         let state = Mapping::open(&info.state_name, STATE_BYTES, FILE_MAP_READ)?;
         let lyric = Mapping::open(&info.lyric_name, LYRIC_BYTES, FILE_MAP_READ)?;
         let cover = Mapping::open(&info.cover_name, COVER_BYTES, FILE_MAP_READ)?;
+        let theme = match info.theme_name.as_deref() {
+            Some(name) => Some(Mapping::open(name, THEME_BYTES, FILE_MAP_READ)?),
+            None => None,
+        };
         let command = Mapping::open(&info.command_name, RING_BYTES, FILE_MAP_ALL_ACCESS)?;
         debug_assert!(RING_LAYOUT_BYTES <= RING_BYTES);
         let state_event = open_event(&info.event_name)?;
@@ -91,6 +97,7 @@ impl WinClient {
             state,
             lyric,
             cover,
+            theme,
             _command: command,
             state_event,
             command_event,
@@ -108,6 +115,16 @@ impl WinClient {
 
     pub fn read_cover(&self) -> Option<(u64, CoverImage)> {
         unsafe { player_ipc::layout::read_cover(self.cover.ptr()) }
+    }
+
+    pub fn read_theme(&self) -> Option<(u64, String)> {
+        let theme = self.theme.as_ref()?;
+        unsafe { player_ipc::layout::read_theme(theme.ptr()) }
+    }
+
+    pub fn theme_revision(&self) -> Option<u64> {
+        let theme = self.theme.as_ref()?;
+        unsafe { player_ipc::layout::theme_revision(theme.ptr()) }
     }
 
     pub fn wait_state(&self, timeout: Duration) -> bool {

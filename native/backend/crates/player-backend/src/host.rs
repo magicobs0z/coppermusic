@@ -226,8 +226,29 @@ pub async fn run(data_dir: PathBuf) -> Result<u8, String> {
         }
     });
 
-    let (events_tx, mut events_rx) = tokio_mpsc::unbounded_channel();
-    // Hello 之后继续用同一个缓冲读取器，避免丢帧。
+    // 主题令牌：宿主协议没有「宿主 → 模块」推送，只能轮询；2 秒一次、开销是一次本机 IPC。
+    // 宿主不支持 theme.get 时只记一条日志并停止轮询，模组沿用内置令牌表。
+    let theme_injector = Arc::clone(&injector);
+    let theme_service = Arc::clone(&service);
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(Duration::from_secs(2));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            ticker.tick().await;
+            match theme_injector.theme_tokens().await {
+                Ok(value) => theme_service.set_theme(&value.to_string()),
+                Err(error) => {
+                    logging::warn(
+                        "theme",
+                        &format!("宿主不支持 theme.get，模组沿用内置令牌: {}", error.message),
+                    );
+                    break;
+                }
+            }
+        }
+    });
+
+    let (events_tx, mut events_rx) = tokio_mpsc::unbounded_channel();    // Hello 之后继续用同一个缓冲读取器，避免丢帧。
     spawn_reader_from(input, events_tx);
 
     let service = Arc::clone(&service);

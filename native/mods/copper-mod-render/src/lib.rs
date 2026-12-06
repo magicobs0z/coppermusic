@@ -2,6 +2,8 @@
 //!
 //! D3D11 / GLES 后端只负责创建资源、上传纹理、按 [`Batch`] 提交 draw call。
 
+pub mod anim;
+pub mod anchor;
 pub mod shaders;
 pub mod theme;
 
@@ -49,8 +51,42 @@ pub struct Rect {
 }
 
 impl Rect {
-    pub fn new(x: f32, y: f32, w: f32, h: f32) -> Self {
+    pub const fn new(x: f32, y: f32, w: f32, h: f32) -> Self {
         Self { x, y, w, h }
+    }
+
+    pub const fn width(&self) -> f32 {
+        self.w
+    }
+
+    pub const fn height(&self) -> f32 {
+        self.h
+    }
+
+    pub const fn right(&self) -> f32 {
+        self.x + self.w
+    }
+
+    pub const fn bottom(&self) -> f32 {
+        self.y + self.h
+    }
+
+    pub const fn center(&self) -> (f32, f32) {
+        (self.x + self.w * 0.5, self.y + self.h * 0.5)
+    }
+
+    /// 四边各内缩 `px`，尺寸不会变负。
+    pub fn inset(&self, px: f32) -> Self {
+        Self::new(
+            self.x + px,
+            self.y + px,
+            (self.w - px * 2.0).max(0.0),
+            (self.h - px * 2.0).max(0.0),
+        )
+    }
+
+    pub fn contains(&self, x: f32, y: f32) -> bool {
+        x >= self.x && x <= self.x + self.w && y >= self.y && y <= self.y + self.h
     }
 }
 

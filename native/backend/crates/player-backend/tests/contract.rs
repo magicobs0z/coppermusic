@@ -32,12 +32,12 @@ fn manifest_declares_the_native_backend_contract() {
         manifest["backend"]["entrypoints"]["windows-x86_64"],
         "backend/copper-player-backend.exe"
     );
-    assert_eq!(
-        manifest["backend"]["capabilities"]
-            .as_array()
-            .expect("capabilities 必须是数组")
-            .len(),
-        0
-    );
+    let capabilities: Vec<&str> = manifest["backend"]["capabilities"]
+        .as_array()
+        .expect("capabilities 必须是数组")
+        .iter()
+        .map(|value| value.as_str().expect("能力名必须是字符串"))
+        .collect();
+    assert_eq!(capabilities, ["game:inject", "theme:read"]);
     assert_eq!(manifest["frontend"]["sdk_version"], 1);
 }

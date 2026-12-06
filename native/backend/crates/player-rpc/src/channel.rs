@@ -82,6 +82,7 @@ async fn publish_loop(
     let accents: Arc<Mutex<HashMap<String, u32>>> = Arc::new(Mutex::new(HashMap::new()));
     let mut queue = QueueVersion::new();
     let mut last: Option<StateSnapshot> = None;
+    let mut theme_revision: Option<u64> = None;
     let mut logged_in = service
         .auth_statuses()
         .iter()
@@ -95,6 +96,7 @@ async fn publish_loop(
                     server.publish_state(&snapshot);
                     last = Some(snapshot);
                 }
+                publish_theme(&service, &server, &mut theme_revision);
             }
             event = events.recv() => {
                 match event {
@@ -136,6 +138,25 @@ fn publish_now(
     let snapshot = build_snapshot(service, accents, queue, logged_in);
     server.publish_state(&snapshot);
     *last = Some(snapshot);
+}
+
+/// 主题块：只在修订号变化时重发，模组侧据此判断是否需要重新解析令牌。
+fn publish_theme(
+    service: &Arc<PlayerService>,
+    server: &Arc<ChannelServer>,
+    last_revision: &mut Option<u64>,
+) {
+    let Some((revision, json)) = service.theme() else {
+        return;
+    };
+    if *last_revision == Some(revision) {
+        return;
+    }
+    if server.publish_theme(revision, &json) {
+        *last_revision = Some(revision);
+    } else {
+        eprintln!("[copper-channel] 主题块写入失败（令牌 JSON 超长或映射不可写）");
+    }
 }
 
 fn build_snapshot(

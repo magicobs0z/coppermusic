@@ -10,6 +10,9 @@ pub struct ChannelInfo {
     pub command_name: String,
     pub lyric_name: String,
     pub cover_name: String,
+    /// 主题块映射名；缺省表示后端没有主题段，模组回退内置令牌表。
+    #[serde(default)]
+    pub theme_name: Option<String>,
     pub event_name: String,
     #[serde(default)]
     pub command_event_name: Option<String>,
@@ -17,6 +20,8 @@ pub struct ChannelInfo {
     pub command_slots: u32,
     pub lyric_bytes: u32,
     pub cover_bytes: u32,
+    #[serde(default)]
+    pub theme_bytes: u32,
 }
 
 impl ChannelInfo {

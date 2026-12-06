@@ -21,6 +21,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use ws::WsClient;
 
+/// 内核主题令牌快照：`theme.get` 的 JSON 原文与通道修订号。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThemePayload {
+    pub revision: u64,
+    pub json: String,
+}
+
 pub struct ModCore {
     info: Option<ChannelInfo>,
     transport: Option<ChannelTransport>,
@@ -29,6 +36,7 @@ pub struct ModCore {
     state: Mutex<StateMirror>,
     lyrics: Mutex<Option<Arc<(u64, u16, Vec<LyricLineData>)>>>,
     cover: Mutex<Option<Arc<(u64, CoverImage)>>>,
+    theme: Mutex<Option<Arc<ThemePayload>>>,
     block_track: Mutex<(String, u8)>,
     last_poll_ms: AtomicU64,
     next_seq: AtomicU64,
@@ -89,6 +97,7 @@ impl ModCore {
             state: Mutex::new(StateMirror::default()),
             lyrics: Mutex::new(None),
             cover: Mutex::new(None),
+            theme: Mutex::new(None),
             block_track: Mutex::new((String::new(), 0)),
             last_poll_ms: AtomicU64::new(0),
             next_seq: AtomicU64::new(0),
@@ -108,6 +117,7 @@ impl ModCore {
         let Some(transport) = &self.transport else {
             return;
         };
+        self.refresh_theme(transport);
         let Some(state) = transport.read_state() else {
             return;
         };
@@ -204,6 +214,40 @@ impl ModCore {
                     .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::new(cover));
             }
         }
+    }
+
+    /// 主题块只在修订号变化时重新读取；每帧只读一个 u64，不产生分配。
+    fn refresh_theme(&self, transport: &ChannelTransport) {
+        let Some(revision) = transport.theme_revision() else {
+            return;
+        };
+        if revision == 0 {
+            return;
+        }
+        {
+            let current = self
+                .theme
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if current.as_ref().is_some_and(|theme| theme.revision == revision) {
+                return;
+            }
+        }
+        if let Some((revision, json)) = transport.read_theme() {
+            *self
+                .theme
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                Some(Arc::new(ThemePayload { revision, json }));
+        }
+    }
+
+    /// 内核主题令牌；后端没有主题段或尚未发布时为 `None`（调用方回退内置令牌表）。
+    pub fn theme(&self) -> Option<Arc<ThemePayload>> {
+        self.theme
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
     }
 
     pub fn snapshot(&self) -> Option<StateSnapshot> {
@@ -629,5 +673,23 @@ mod tests {
         assert_eq!(snapshot.artists, "a / b");
         assert_eq!(snapshot.quality, quality_code::FLAC);
         assert_eq!(snapshot.queue.len(), 1);
+    }
+
+    #[test]
+    fn theme_follows_channel_revision() {
+        let server = MemoryChannel::create();
+        let core = ModCore::with_memory(server.attach(), "token");
+        assert!(core.theme().is_none());
+
+        server.publish_theme(1, r#"{"mode":"dark"}"#);
+        core.refresh();
+        let theme = core.theme().unwrap();
+        assert_eq!(theme.revision, 1);
+        assert_eq!(theme.json, r#"{"mode":"dark"}"#);
+
+        server.publish_theme(2, r#"{"mode":"light"}"#);
+        core.refresh();
+        assert_eq!(core.theme().unwrap().revision, 2);
+        assert_eq!(core.theme().unwrap().json, r#"{"mode":"light"}"#);
     }
 }

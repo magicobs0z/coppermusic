@@ -25,6 +25,8 @@ pub struct PlayerService {
     pub(crate) injector: Arc<dyn GameInjector>,
     pub(crate) art: RwLock<Option<crate::art::ArtEndpoint>>,
     pub(crate) channel: RwLock<Option<ChannelDescriptor>>,
+    /// 内核主题令牌 JSON（`theme.get` 原文）与单调修订号；无宿主能力时为 `None`。
+    pub(crate) theme: RwLock<Option<(u64, Arc<str>)>>,
     pub(crate) track_cache: Arc<Mutex<TrackCache>>,
     pub(crate) started_at_epoch_ms: EpochMillis,
     pub(crate) db_version: u64,
@@ -71,6 +73,7 @@ impl PlayerService {
             injector,
             art: RwLock::new(None),
             channel: RwLock::new(None),
+            theme: RwLock::new(None),
             track_cache,
             started_at_epoch_ms: player_domain::now_epoch_ms(),
             db_version: 0,
@@ -102,6 +105,26 @@ impl PlayerService {
 
     pub fn channel(&self) -> Option<ChannelDescriptor> {
         self.channel
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// 记录内核主题令牌；内容未变时不推进修订号，避免通道每帧重发。
+    pub fn set_theme(&self, json: &str) {
+        let mut theme = self
+            .theme
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if theme.as_ref().is_some_and(|(_, current)| **current == *json) {
+            return;
+        }
+        let revision = theme.as_ref().map_or(1, |(revision, _)| revision + 1);
+        *theme = Some((revision, Arc::from(json)));
+    }
+
+    pub fn theme(&self) -> Option<(u64, Arc<str>)> {
+        self.theme
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
