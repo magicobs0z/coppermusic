@@ -109,6 +109,8 @@ export interface CopperHostSdkV1 {
     register(packs: Record<string, Record<string, string>>): Cleanup;
     t(key: string, params?: Record<string, string | number>): string;
   };
+  /** 宿主吐司队列；旧宿主未提供时模块退回到自己的行内反馈。 */
+  toast?(message: string, kind?: "info" | "success" | "error"): void;
   /** Components inherit --copper-* tokens and the resolved data-theme on the host root. */
   readonly theme: Readonly<{ mode: "dark" | "light" | "auto" | "time"; accent: string }>;
 }

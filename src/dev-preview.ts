@@ -1,7 +1,8 @@
-// Standalone layout preview only. Launcher and storage are deliberately absent.
+// 独立布局预览（npm run dev）：没有启动器与原生后端，用假后端与内存存储顶替。
 import { createApp, h, ref } from "vue";
+import { createMockBackend } from "./dev/mockBackend";
 import { activate } from "./register";
-import type { AddonRouteV1, CopperHostSdkV1 } from "./sdk/hostSdkV1";
+import type { AddonJson, AddonRouteV1, CopperHostSdkV1 } from "./sdk/hostSdkV1";
 import "./styles/dev-preview.css";
 
 const locale = ref(navigator.language.startsWith("zh") ? "zh-CN" : "en-US");
@@ -10,11 +11,25 @@ let packs: Record<string, Record<string, string>> = {};
 const cleanup: Array<() => void> = [];
 const titlebarTarget = "#preview-titlebar-actions";
 const theme = { mode: "auto", accent: "" } as const;
+const backend = createMockBackend();
+const memory = new Map<string, AddonJson>();
+
+const getCapability = ((name: string) => {
+  if (name === "moduleBackend") return backend;
+  if (name === "storage") {
+    return {
+      async get(key: string) { return memory.get(key) ?? null; },
+      async set(key: string, value: AddonJson) { memory.set(key, value); },
+    };
+  }
+  return undefined;
+}) as CopperHostSdkV1["getCapability"];
+
 const host: CopperHostSdkV1 = {
   sdkVersion: 1,
-  moduleId: "copper-lamp.demo-tools",
+  moduleId: "copper-lamp.player",
   onCleanup(fn) { cleanup.push(fn); },
-  getCapability() { return undefined; },
+  getCapability,
   ui: {
     addRoute(value) { route = value; return () => { route = undefined; }; },
     addSettingsSection() { throw new Error("Settings sections are unavailable in the standalone preview"); },
@@ -28,14 +43,16 @@ const host: CopperHostSdkV1 = {
       return value.replace(/\{(\w+)\}/g, (match, name: string) => String(params?.[name] ?? match));
     },
   },
+  toast(message, kind) { console.info(`[toast:${kind ?? "info"}]`, message); },
   theme,
 };
+
 const dispose = activate(host);
 if (dispose) cleanup.push(dispose);
 const page = route?.component;
-if (!page) throw new Error("Demo Tools did not register its route");
+if (!page) throw new Error("Copper Player did not register its route");
 document.documentElement.lang = locale.value;
-document.title = host.i18n.t("previewTitle");
+document.title = host.i18n.t("title");
 const title = document.querySelector("#preview-title");
 if (title) title.textContent = document.title;
 const app = createApp({ render: () => h(page) });
