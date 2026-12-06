@@ -209,7 +209,7 @@ fn draw_idle(ctx: &mut UiCtx, rect: Rect, state: &mut SearchState) {
     if let Some(hot) = state.hot.value() {
         if hot.is_empty() {
             pages::message(ctx, hot_rect, i18n::t("hotKeywordsEmpty"), None);
-        } else if let Some(index) = pages::chips(ctx, ID_HOT, hot_rect, hot) {
+        } else if let Some(index) = pages::chips(ctx, ID_HOT, hot_rect, hot, None) {
             let keyword = hot[index].clone();
             state.input = TextInput::new(keyword.clone());
             state.submit(&keyword);
@@ -243,7 +243,7 @@ fn draw_idle(ctx: &mut UiCtx, rect: Rect, state: &mut SearchState) {
     if let Some(suggest) = state.suggest.value() {
         if suggest.is_empty() {
             pages::message(ctx, suggest_rect, i18n::t("searchSuggestEmpty"), None);
-        } else if let Some(index) = pages::chips(ctx, ID_SUGGEST, suggest_rect, suggest) {
+        } else if let Some(index) = pages::chips(ctx, ID_SUGGEST, suggest_rect, suggest, None) {
             let keyword = suggest[index].clone();
             state.input = TextInput::new(keyword.clone());
             state.submit(&keyword);
@@ -314,6 +314,7 @@ fn draw_tracks(
                     row,
                     track,
                     track.id == current_track,
+                    false,
                     false,
                 );
                 if hit.idle() {
@@ -522,10 +523,20 @@ pub fn play_tracks(
     start: usize,
 ) {
     let list: Vec<Value> = tracks.iter().map(|track| track.raw.clone()).collect();
+    play_values(core, commands, list, start);
+}
+
+/// 播放一组原始 Track JSON：从 `start` 开始。
+pub fn play_values(
+    core: Option<&ModCore>,
+    commands: &mut Commands,
+    tracks: Vec<Value>,
+    start: usize,
+) {
     commands.issue(
         core,
         "playback.play",
-        json!({ "tracks": list, "startIndex": start }),
+        json!({ "tracks": tracks, "startIndex": start }),
         "",
         "",
     );

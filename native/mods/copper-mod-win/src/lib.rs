@@ -29,6 +29,10 @@ mod overlay_data;
 #[cfg(windows)]
 mod page_detail;
 #[cfg(windows)]
+mod page_discover;
+#[cfg(windows)]
+mod page_library;
+#[cfg(windows)]
 mod page_search;
 #[cfg(windows)]
 mod pages;
@@ -202,6 +206,8 @@ pub fn glass_demo_list_at(
         "search" => Some(DemoPage::Search),
         "playlist" => Some(DemoPage::Playlist),
         "artist" => Some(DemoPage::Artist),
+        "discover" => Some(DemoPage::Discover),
+        "library" => Some(DemoPage::Library),
         _ => None,
     });
     overlay::build_at(

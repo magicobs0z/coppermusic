@@ -439,6 +439,55 @@ impl Commands {
     }
 }
 
+/// 音源列表与当前选中的音源：目录浏览（发现 / 榜单 / 歌手）都按它选平台。
+#[derive(Debug, Default)]
+pub struct ProvidersState {
+    pub query: Query<Vec<ProviderInfo>>,
+    /// 选中的下标；`None` 表示还没选过，取第一个可用平台。
+    pub selected: Option<usize>,
+}
+
+impl ProvidersState {
+    /// 每帧请求音源列表（`system.hello`，60 s）。
+    pub fn update(&mut self, core: Option<&ModCore>) {
+        self.query.load(
+            core,
+            "system.hello",
+            "system.hello",
+            json!({}),
+            RequestOptions::cached(60_000),
+            parse_providers,
+            Some(demo_providers()),
+        );
+    }
+
+    pub fn items(&self) -> &[ProviderInfo] {
+        self.query.value().map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    /// 当前选中的音源；没有可用音源时返回 `None`。
+    pub fn current(&self) -> Option<&ProviderInfo> {
+        let items = self.items();
+        if items.is_empty() {
+            return None;
+        }
+        let index = self.selected.unwrap_or(0).min(items.len() - 1);
+        items.get(index)
+    }
+
+    /// 当前选中的音源 id。
+    pub fn current_id(&self) -> Option<String> {
+        self.current().map(|provider| provider.id.clone())
+    }
+
+    /// 选中某个音源。
+    pub fn select(&mut self, id: &str) {
+        if let Some(index) = self.items().iter().position(|item| item.id == id) {
+            self.selected = Some(index);
+        }
+    }
+}
+
 // ------------------------------------------------------------------ 解析
 
 fn text_of(value: &Value, key: &str) -> String {

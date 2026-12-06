@@ -3,7 +3,7 @@
 //! 所有页面都遵守同一套硬规则：颜色 / 圆角 / 间距 / 字号只取令牌；
 //! 页面壳与大型卡片用阴影 + 描边，页面内部的分组只用微色阶。
 
-use crate::catalog::TrackItem;
+use crate::catalog::{CatalogPlaylist, TrackItem};
 use crate::overlay_data::format_time;
 use copper_mod_render::components::{UiCtx, WidgetId};
 use copper_mod_render::i18n;
@@ -50,13 +50,20 @@ pub struct RowHit {
     pub add: bool,
     /// 从歌单移除。
     pub remove: bool,
+    /// 取消喜欢（只在已喜欢的行上出现）。
+    pub unlike: bool,
     /// 点艺人名：打开歌手页（平台，id，名称）。
     pub artist: Option<(String, String, String)>,
 }
 
 impl RowHit {
     pub fn idle(&self) -> bool {
-        !self.play && !self.enqueue && !self.add && !self.remove && self.artist.is_none()
+        !self.play
+            && !self.enqueue
+            && !self.add
+            && !self.remove
+            && !self.unlike
+            && self.artist.is_none()
     }
 }
 
@@ -114,7 +121,8 @@ pub fn section_title(ctx: &mut UiCtx, rect: Rect, title: &str, note: &str) {
 
 /// 一行曲目：序号 / 标题 / 艺人 / 专辑 / 时长 + 行尾动作按钮。
 ///
-/// 行尾从右往左依次是：移除（可选）、加入歌单、加入队列。
+/// 行尾从右往左依次是：移除（可选）、加入歌单、加入队列、取消喜欢（仅已喜欢时）。
+#[allow(clippy::too_many_arguments)]
 pub fn track_row(
     ctx: &mut UiCtx,
     base: WidgetId,
@@ -123,6 +131,7 @@ pub fn track_row(
     track: &TrackItem,
     current: bool,
     removable: bool,
+    liked: bool,
 ) -> RowHit {
     let tokens = *ctx.tokens;
     let mut hit = RowHit::default();
@@ -177,6 +186,21 @@ pub fn track_row(
     );
     hit.enqueue = enqueue_state.clicked;
     right = enqueue.x;
+    if liked {
+        let heart = Rect::new(right - button, button_y, button, button);
+        let heart_state = ctx.interact(base.child(5_000 + index as u64), heart);
+        ctx.icon(
+            Icon::HeartFilled,
+            heart.inset(button * 0.2),
+            if heart_state.hovered {
+                tokens.danger
+            } else {
+                tokens.accent
+            },
+        );
+        hit.unlike = heart_state.clicked;
+        right = heart.x;
+    }
 
     // 时长。
     let duration_w = tokens.space.s6;
@@ -266,12 +290,65 @@ pub fn track_row(
         );
     }
 
-    hit.play = interaction.clicked && hit.artist.is_none() && !hit.enqueue && !hit.add && !hit.remove;
+    hit.play = interaction.clicked
+        && hit.artist.is_none()
+        && !hit.enqueue
+        && !hit.add
+        && !hit.remove
+        && !hit.unlike;
     hit
 }
 
-/// 关键词胶囊：流式换行，返回被点到的下标。
-pub fn chips(ctx: &mut UiCtx, id: WidgetId, rect: Rect, labels: &[String]) -> Option<usize> {
+/// 歌单卡片：左侧封面占位 + 右侧名称与曲目数。点击返回 `true`。
+pub fn playlist_card(ctx: &mut UiCtx, id: WidgetId, rect: Rect, item: &CatalogPlaylist) -> bool {
+    let tokens = *ctx.tokens;
+    let state = ctx.interact(id, rect);
+    ctx.fill(
+        rect,
+        tokens.radius.md,
+        if state.hovered {
+            tokens.hover
+        } else {
+            tokens.surface_2
+        },
+    );
+    let cover_size = (rect.h - tokens.space.s2 * 2.0).max(0.0);
+    let cover = Rect::new(
+        rect.x + tokens.space.s2,
+        rect.y + tokens.space.s2,
+        cover_size,
+        cover_size,
+    );
+    ctx.fill(cover, tokens.radius.sm, tokens.surface_3);
+    ctx.icon(
+        Icon::ListMusic,
+        cover.inset(cover_size * 0.3),
+        tokens.text_disabled,
+    );
+    let text_x = cover.right() + tokens.space.s2;
+    let text_w = (rect.right() - tokens.space.s2 - text_x).max(0.0);
+    let name_rect = Rect::new(text_x, rect.y + tokens.space.s2, text_w, tokens.font.md + tokens.space.s1);
+    ctx.text_left(
+        &item.name,
+        name_rect,
+        tokens.font.md,
+        tokens.text,
+        Some(text_w),
+    );
+    let count = i18n::t_with("trackCount", &[("count", &item.track_count.to_string())]);
+    let count_rect = Rect::new(text_x, name_rect.bottom(), text_w, tokens.font.xs + tokens.space.s1);
+    ctx.text_left(&count, count_rect, tokens.font.xs, tokens.text_disabled, None);
+    state.clicked
+}
+
+/// 关键词胶囊：流式换行，返回被点到的下标。`selected` 用来高亮当前项。
+pub fn chips(
+    ctx: &mut UiCtx,
+    id: WidgetId,
+    rect: Rect,
+    labels: &[String],
+    selected: Option<usize>,
+) -> Option<usize> {
     let tokens = *ctx.tokens;
     let height = tokens.control.h_sm;
     let gap = tokens.space.s2;
@@ -290,10 +367,13 @@ pub fn chips(ctx: &mut UiCtx, id: WidgetId, rect: Rect, labels: &[String]) -> Op
         }
         let chip = Rect::new(x, y, width, height);
         let state = ctx.interact(id.child(index as u64), chip);
+        let active = selected == Some(index);
         ctx.fill(
             chip,
             tokens.radius.full,
-            if state.hovered {
+            if active {
+                tokens.accent
+            } else if state.hovered {
                 tokens.active
             } else {
                 tokens.surface_2
@@ -303,7 +383,9 @@ pub fn chips(ctx: &mut UiCtx, id: WidgetId, rect: Rect, labels: &[String]) -> Op
             label,
             chip,
             tokens.font.sm,
-            if state.hovered {
+            if active {
+                tokens.accent_foreground
+            } else if state.hovered {
                 tokens.text
             } else {
                 tokens.text_secondary

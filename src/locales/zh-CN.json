@@ -180,5 +180,16 @@
   "removedFromPlaylist": "已从歌单移除",
   "comingSoon": "即将上线",
   "demoCreator": "铜傀儡",
-  "demoDescription": "独立验证程序的占位歌单简介。"
+  "demoDescription": "独立验证程序的占位歌单简介。",
+  "tabDiscover": "发现",
+  "discoverRecommend": "推荐",
+  "discoverCharts": "榜单",
+  "noProviders": "没有可用音源",
+  "noProvidersHint": "播放服务没有返回任何音源。",
+  "confirm": "确定",
+  "createPlaylist": "新建歌单",
+  "playlistCreated": "已新建歌单",
+  "playlistRenamed": "已重命名",
+  "playlistDeleted": "已删除歌单",
+  "historyCleared": "已清空播放记录"
 }

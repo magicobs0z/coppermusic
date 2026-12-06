@@ -14,12 +14,14 @@
 //! 渲染线程只读状态：播放数据来自共享内存快照，目录 / 资料库来自异步 RPC 缓存，
 //! 两条链路都不阻塞、不做网络 IO。
 
-use crate::catalog::Commands;
+use crate::catalog::{Commands, ProvidersState};
 use crate::now_playing;
 use crate::overlay_data::{
     feedback_toast, sync_lyrics, Data, Intent, Lyrics, Popover, QueueView, RpcView,
 };
 use crate::page_detail::{ArtistState, PlaylistState};
+use crate::page_discover::{self, DiscoverState};
+use crate::page_library::{self, LibraryState};
 use crate::page_search::{self, SearchState};
 use crate::pages::{self, Nav, Page};
 use crate::player_bar::{self, BarAnchors, PlayBar};
@@ -47,7 +49,7 @@ const RAIL_WIDTH: f32 = 176.0;
 const SPECTRUM_BARS: usize = 24;
 const LAYOUT_FILE: &str = "ui-layout.json";
 /// 侧栏里「调整位置」是最后一项。
-const NAV_ADJUST: usize = 1;
+const NAV_ADJUST: usize = 3;
 
 const ID_SHELL: WidgetId = WidgetId::new(2);
 const ID_MAIN_PAGE: WidgetId = WidgetId::new(3);
@@ -112,6 +114,8 @@ pub enum DemoPage {
     Search,
     Playlist,
     Artist,
+    Discover,
+    Library,
 }
 
 /// 独立验证程序要强制呈现的场景。
@@ -134,6 +138,9 @@ struct Pages {
     search: SearchState,
     playlist: PlaylistState,
     artist: ArtistState,
+    discover: DiscoverState,
+    library: LibraryState,
+    providers: ProvidersState,
     sidebar: Sidebar,
     commands: Commands,
     nav: Nav,
@@ -147,6 +154,9 @@ impl Default for Pages {
             search: SearchState::default(),
             playlist: PlaylistState::default(),
             artist: ArtistState::default(),
+            discover: DiscoverState::default(),
+            library: LibraryState::default(),
+            providers: ProvidersState::default(),
             sidebar: Sidebar::default(),
             commands: Commands::default(),
             nav: Nav::default(),
@@ -282,6 +292,9 @@ fn build_with(
     page_search::update(&mut overlay.pages.search, core, dt);
     overlay.pages.playlist.update(core);
     overlay.pages.artist.update(core);
+    overlay.pages.providers.update(core);
+    overlay.pages.discover.update(core, &overlay.pages.providers);
+    overlay.pages.library.update(core);
     // 侧栏常驻「我的歌单」：命中缓存时不会重复请求。
     overlay.rpc.request_playlists(core);
 
@@ -313,6 +326,14 @@ fn build_with(
                         "1".to_owned(),
                         "铜傀儡乐队".to_owned(),
                     );
+                }
+                DemoPage::Discover => {
+                    overlay.pages.page = Page::Discover;
+                    overlay.nav = 1;
+                }
+                DemoPage::Library => {
+                    overlay.pages.page = Page::Library;
+                    overlay.nav = 2;
                 }
             }
         }
@@ -739,7 +760,8 @@ fn draw_shell<'a>(
 /// 侧栏导航项对应的页面；最后一项是「调整位置」（只切模式，不换页面）。
 fn nav_page(index: usize) -> Page {
     match index {
-        0 => Page::NowPlaying,
+        1 => Page::Discover,
+        2 => Page::Library,
         _ => Page::NowPlaying,
     }
 }
@@ -785,7 +807,27 @@ fn draw_page(
             &mut pages.nav,
             data,
         ),
-        Page::Discover | Page::Library | Page::Settings | Page::Login => {
+        Page::Discover => page_discover::draw(
+            ctx,
+            rect,
+            core,
+            &mut pages.discover,
+            &mut pages.providers,
+            &mut pages.commands,
+            &mut pages.nav,
+            &data.track_id,
+        ),
+        Page::Library => page_library::draw(
+            ctx,
+            rect,
+            core,
+            &mut pages.library,
+            rpc,
+            &mut pages.commands,
+            &mut pages.nav,
+            &data.track_id,
+        ),
+        Page::Settings | Page::Login => {
             pages::message(ctx, rect, i18n::t("comingSoon"), None)
         }
     }

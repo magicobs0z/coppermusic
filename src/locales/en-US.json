@@ -180,5 +180,16 @@
   "removedFromPlaylist": "Removed from playlist",
   "comingSoon": "Coming soon",
   "demoCreator": "Copper Golem",
-  "demoDescription": "Placeholder playlist description for the standalone verifier."
+  "demoDescription": "Placeholder playlist description for the standalone verifier.",
+  "tabDiscover": "Discover",
+  "discoverRecommend": "Recommended",
+  "discoverCharts": "Charts",
+  "noProviders": "No sources available",
+  "noProvidersHint": "The playback service returned no sources.",
+  "confirm": "Confirm",
+  "createPlaylist": "New playlist",
+  "playlistCreated": "Playlist created",
+  "playlistRenamed": "Playlist renamed",
+  "playlistDeleted": "Playlist deleted",
+  "historyCleared": "Play history cleared"
 }

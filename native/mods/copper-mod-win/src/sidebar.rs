@@ -36,10 +36,12 @@ pub struct SidebarHit {
     pub paste: bool,
 }
 
-/// 侧栏导航项：图标 + 文案。
-pub fn nav_items() -> [(Icon, &'static str); 2] {
+/// 侧栏导航项：图标 + 文案。最后一项是「调整位置」（只切模式，不换页面）。
+pub fn nav_items() -> [(Icon, &'static str); 4] {
     [
         (Icon::Disc3, i18n::t("tabPlaying")),
+        (Icon::Compass, i18n::t("tabDiscover")),
+        (Icon::Library, i18n::t("tabLibrary")),
         (Icon::Move, i18n::t("adjustPosition")),
     ]
 }

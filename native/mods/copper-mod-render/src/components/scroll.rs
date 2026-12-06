@@ -144,31 +144,59 @@ pub fn scroll_view(
     row_height: f32,
     content: impl FnOnce(&mut UiCtx, ScrollFrame),
 ) -> ScrollFrame {
-    let tokens = *ctx.tokens;
     let frame = state.update(ctx, id, rect, rows as f32 * row_height, row_height);
     ctx.clip_push(rect);
     content(ctx, frame);
     ctx.clip_pop();
-    if frame.scrollable {
-        let track = Rect::new(
-            rect.right() - tokens.space.s1,
-            rect.y,
-            tokens.space.s1,
-            rect.h,
-        );
-        let ratio = (rect.h / (rows as f32 * row_height)).clamp(0.06, 1.0);
-        let thumb_h = (track.h * ratio).max(tokens.space.s5);
-        let travel = (track.h - thumb_h).max(0.0);
-        let max_offset = (rows as f32 * row_height - rect.h).max(1.0);
-        let thumb = Rect::new(
-            track.x,
-            track.y + travel * (frame.offset / max_offset).clamp(0.0, 1.0),
-            track.w,
-            thumb_h,
-        );
-        ctx.fill(thumb, tokens.radius.full, tokens.scrollbar_thumb);
-    }
+    draw_scrollbar(ctx, rect, frame.offset, rows as f32 * row_height);
     frame
+}
+
+/// 变高内容的滚动视图（开始）：推进滚动并压入裁剪。
+///
+/// 调用方按 `frame.offset` 与 `rect` 自己判断哪些内容可见，画完后必须调用
+/// [`scroll_end`] 弹出裁剪并画滚动条。
+pub fn scroll_begin(
+    ctx: &mut UiCtx,
+    rect: Rect,
+    state: &mut ScrollState,
+    content_height: f32,
+) -> ScrollFrame {
+    // 行高给 1 像素：first / end 退化成像素区间，调用方不依赖行号。
+    let frame = state.update(ctx, WidgetId::new(0), rect, content_height, 1.0);
+    ctx.clip_push(rect);
+    frame
+}
+
+/// 变高内容的滚动视图（结束）：弹出裁剪并画滚动条。
+pub fn scroll_end(ctx: &mut UiCtx, rect: Rect, frame: ScrollFrame, content_height: f32) {
+    ctx.clip_pop();
+    draw_scrollbar(ctx, rect, frame.offset, content_height);
+}
+
+/// 画滚动条滑块：内容不足一屏时不画。
+fn draw_scrollbar(ctx: &mut UiCtx, rect: Rect, offset: f32, content_height: f32) {
+    let tokens = *ctx.tokens;
+    if content_height - rect.h <= 0.5 {
+        return;
+    }
+    let track = Rect::new(
+        rect.right() - tokens.space.s1,
+        rect.y,
+        tokens.space.s1,
+        rect.h,
+    );
+    let ratio = (rect.h / content_height).clamp(0.06, 1.0);
+    let thumb_h = (track.h * ratio).max(tokens.space.s5);
+    let travel = (track.h - thumb_h).max(0.0);
+    let max_offset = (content_height - rect.h).max(1.0);
+    let thumb = Rect::new(
+        track.x,
+        track.y + travel * (offset / max_offset).clamp(0.0, 1.0),
+        track.w,
+        thumb_h,
+    );
+    ctx.fill(thumb, tokens.radius.full, tokens.scrollbar_thumb);
 }
 
 #[cfg(test)]

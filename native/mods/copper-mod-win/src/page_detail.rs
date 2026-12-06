@@ -367,6 +367,7 @@ impl PlaylistState {
                         track,
                         track.id == data.track_id,
                         removable,
+                        false,
                     );
                     if hit.idle() {
                         continue;
@@ -628,6 +629,7 @@ fn draw_artist_songs(
                     row,
                     track,
                     track.id == data.track_id,
+                    false,
                     false,
                 );
                 if hit.idle() {
