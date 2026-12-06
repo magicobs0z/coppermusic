@@ -71,6 +71,7 @@ dependencies = [
  "copper-mod-core",
  "copper-mod-render",
  "player-ipc",
+ "serde_json",
  "windows",
 ]
 

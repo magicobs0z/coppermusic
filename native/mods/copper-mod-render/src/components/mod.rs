@@ -84,6 +84,11 @@ impl InputState {
         &self.regions
     }
 
+    /// 登记一个只参与命中测试的区域（可拖动面板等）。
+    pub fn add_region(&mut self, id: WidgetId, rect: Rect) {
+        self.regions.push(HitRegion { id, rect });
+    }
+
     /// 指针处的最上层命中区域（后登记的在上）。
     pub fn top_at(&self, x: f32, y: f32) -> Option<WidgetId> {
         self.regions

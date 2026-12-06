@@ -17,6 +17,7 @@ path = "src/bin/glass_demo.rs"
 player-ipc.workspace = true
 copper-mod-core.workspace = true
 copper-mod-render.workspace = true
+serde_json.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.58", features = [

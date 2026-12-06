@@ -11,11 +11,13 @@ mod d3d11;
 #[cfg(windows)]
 mod d3d12;
 #[cfg(windows)]
-mod demo;
-#[cfg(windows)]
 mod diag;
 #[cfg(windows)]
 mod hooks;
+#[cfg(windows)]
+mod input;
+#[cfg(windows)]
+mod overlay;
 #[cfg(windows)]
 mod text_dwrite;
 #[cfg(windows)]
@@ -153,10 +155,7 @@ pub extern "C" fn copper_mod_shutdown() {}
 #[cfg(windows)]
 #[doc(hidden)]
 pub fn glass_demo_list(width: f32, height: f32) -> copper_mod_render::DrawList {
-    let mut list =
-        copper_mod_render::DrawList::new(copper_mod_render::Rect::new(0.0, 0.0, width, height));
-    demo::build(demo::DemoData::default(), &mut list, width, height);
-    list
+    overlay::build(None, width, height)
 }
 
 /// 独立验证程序的渲染入口，复用游戏内模组的 D3D11 玻璃管线。

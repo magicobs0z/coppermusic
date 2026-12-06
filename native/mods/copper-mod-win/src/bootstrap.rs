@@ -34,6 +34,7 @@ fn start() {
     hooks::install_veh();
     hooks::install_swapchain_hook();
     hooks::install_hotkey();
+    crate::input::start();
 }
 
 fn endpoint_path() -> PathBuf {

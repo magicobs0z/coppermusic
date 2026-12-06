@@ -1101,16 +1101,7 @@ fn demo_clock() -> f64 {
 }
 
 fn build_list(core: &ModCore, width: f32, height: f32) -> DrawList {
-    core.refresh();
-    let mut list = DrawList::new(Rect::new(0.0, 0.0, width, height));
-    let snapshot = core.snapshot();
-    let data = crate::demo::DemoData {
-        accent_rgb: snapshot.as_ref().map(|item| item.accent_rgb).unwrap_or(0),
-        position_ms: core.position_ms(),
-        duration_ms: snapshot.as_ref().map(|item| item.duration_ms).unwrap_or(0),
-        has_cover: core.cover().is_some(),
-    };
-    crate::demo::build(data, &mut list, width, height);
+    let mut list = crate::overlay::build(Some(core), width, height);
     // 诊断开关：debug-fill 标记存在时叠加一块不透明色块，
     // 用来确认“绘制是否真的进入了被呈现的后台缓冲”。
     static DEBUG_FILL: OnceLock<bool> = OnceLock::new();
