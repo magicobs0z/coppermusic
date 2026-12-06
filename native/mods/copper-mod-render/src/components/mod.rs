@@ -28,6 +28,11 @@ impl WidgetId {
     pub const fn anim(self, slot: u64) -> AnimId {
         AnimId::new(self.0.wrapping_mul(1_000_003).wrapping_add(slot))
     }
+
+    /// 同一控件下的子实例（例如标签页的第 `index` 项）。
+    pub const fn child(self, index: u64) -> Self {
+        Self(self.0.wrapping_mul(1_000_003).wrapping_add(index))
+    }
 }
 
 /// 指针状态：位置与三个按键边沿。坐标是覆盖层逻辑像素。
@@ -126,9 +131,21 @@ pub struct UiCtx<'a> {
     pub pointer: Pointer,
     /// 累计时间（秒），用于玻璃扫光相位。
     pub time: f32,
+    /// 整块不透明度：所有图元的 alpha 都乘上它，用于整块淡入淡出。
+    pub opacity: f32,
 }
 
-impl UiCtx<'_> {
+impl<'a> UiCtx<'a> {
+    /// 切换令牌表：同一帧里混用两套内置表（页面壳浅色、主页面深色）。
+    pub fn set_tokens(&mut self, tokens: &'a ThemeTokens) {
+        self.tokens = tokens;
+    }
+
+    /// 设定整块不透明度（0..1）。
+    pub fn set_opacity(&mut self, opacity: f32) {
+        self.opacity = opacity.clamp(0.0, 1.0);
+    }
+
     /// 登记命中区域并返回交互状态。
     pub fn interact(&mut self, id: WidgetId, rect: Rect) -> Interaction {
         self.input.regions.push(HitRegion { id, rect });
@@ -149,9 +166,18 @@ impl UiCtx<'_> {
 
     /// 画一行字；`top` 是行框顶边。
     pub fn text_line(&mut self, text: &str, x: f32, top: f32, size: f32, color: Color, max_width: Option<f32>) -> f32 {
-        self.text
-            .draw(self.list, text, x, top, TextStyle { size, color }, max_width)
-            .width
+        self.text.draw(
+            self.list,
+            text,
+            x,
+            top,
+            TextStyle {
+                size,
+                color: self.faded(color),
+            },
+            max_width,
+        )
+        .width
     }
 
     /// 在矩形内垂直居中画一行字，返回文字宽度。
@@ -162,9 +188,24 @@ impl UiCtx<'_> {
         self.text_line(text, x, top, size, color, None)
     }
 
+    /// 在矩形内垂直居中、左对齐画一行字，返回文字宽度。
+    pub fn text_left(&mut self, text: &str, rect: Rect, size: f32, color: Color, max_width: Option<f32>) -> f32 {
+        let height = self.text.measure(text, size).height;
+        let top = rect.y + (rect.h - height) * 0.5;
+        self.text_line(text, rect.x, top, size, color, max_width)
+    }
+
+    /// 在矩形内垂直居中、右对齐画一行字，返回文字宽度。
+    pub fn text_right(&mut self, text: &str, rect: Rect, size: f32, color: Color) -> f32 {
+        let metrics = self.text.measure(text, size);
+        let top = rect.y + (rect.h - metrics.height) * 0.5;
+        self.text_line(text, rect.right() - metrics.width, top, size, color, None)
+    }
+
     /// 投影：用多层半透明圆角矩形近似（着色器阴影通道未启用）。
     pub fn shadow(&mut self, rect: Rect, radius: f32, offset_y: f32, blur: f32, alpha: f32) {
         const LAYERS: usize = 6;
+        let alpha = alpha * self.opacity;
         if alpha <= 0.0 || blur <= 0.0 {
             return;
         }
@@ -190,11 +231,13 @@ impl UiCtx<'_> {
 
     /// 纯色圆角矩形。
     pub fn fill(&mut self, rect: Rect, radius: f32, color: Color) {
-        self.list.push_rect(PaintRect::filled(rect, radius, color));
+        self.list
+            .push_rect(PaintRect::filled(rect, radius, self.faded(color)));
     }
 
     /// 描边：与填充同形状的圆角边框（着色器按边框宽度画内描边）。
     pub fn stroke(&mut self, rect: Rect, radius: f32, width: f32, color: Color) {
+        let color = self.faded(color);
         if width <= 0.0 || color.0[3] <= 0.0 {
             return;
         }
@@ -206,6 +249,11 @@ impl UiCtx<'_> {
             border_color: color,
             shadow: 0.0,
         });
+    }
+
+    /// 按当前整块不透明度衰减颜色。
+    pub fn faded(&self, color: Color) -> Color {
+        color.with_alpha(color.0[3] * self.opacity)
     }
 }
 
@@ -268,6 +316,7 @@ pub(crate) mod testing {
                 input: &mut self.input,
                 pointer,
                 time: 0.0,
+                opacity: 1.0,
             }
         }
 
@@ -292,5 +341,69 @@ pub(crate) mod testing {
             }
         }
         (shadows, borders)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testing::Harness;
+    use super::*;
+
+    #[test]
+    fn set_tokens_switches_the_active_table() {
+        let mut harness = Harness::new();
+        let light = ThemeTokens::light();
+        {
+            let mut ctx = harness.ctx(Pointer::idle());
+            ctx.fill(Rect::new(0.0, 0.0, 10.0, 10.0), 0.0, ctx.tokens.surface);
+            ctx.set_tokens(&light);
+            ctx.fill(Rect::new(20.0, 0.0, 10.0, 10.0), 0.0, ctx.tokens.surface);
+        }
+        let colors: Vec<Color> = harness
+            .list
+            .primitives()
+            .iter()
+            .filter_map(|primitive| match primitive {
+                crate::Primitive::Rect(rect) => Some(rect.color),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(colors, vec![ThemeTokens::dark().surface, light.surface]);
+    }
+
+    #[test]
+    fn opacity_scales_every_primitive_alpha() {
+        let mut harness = Harness::new();
+        let tokens = harness.tokens;
+        {
+            let mut ctx = harness.ctx(Pointer::idle());
+            ctx.set_opacity(0.5);
+            ctx.fill(Rect::new(0.0, 0.0, 10.0, 10.0), 0.0, tokens.surface);
+            ctx.stroke(Rect::new(20.0, 0.0, 10.0, 10.0), 0.0, 1.0, tokens.border);
+        }
+        let rects: Vec<&PaintRect> = harness
+            .list
+            .primitives()
+            .iter()
+            .filter_map(|primitive| match primitive {
+                crate::Primitive::Rect(rect) => Some(rect),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(rects.len(), 2);
+        assert!((rects[0].color.0[3] - tokens.surface.0[3] * 0.5).abs() < 1e-6);
+        assert!((rects[1].border_color.0[3] - tokens.border.0[3] * 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn zero_opacity_drops_strokes() {
+        let mut harness = Harness::new();
+        let tokens = harness.tokens;
+        {
+            let mut ctx = harness.ctx(Pointer::idle());
+            ctx.set_opacity(0.0);
+            ctx.stroke(Rect::new(0.0, 0.0, 10.0, 10.0), 0.0, 1.0, tokens.border);
+        }
+        assert!(harness.list.is_empty(), "完全透明时不应产生描边图元");
     }
 }

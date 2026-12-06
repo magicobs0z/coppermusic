@@ -186,6 +186,53 @@ pub fn segmented(
     changed
 }
 
+/// 竖排标签页：选中项是一枚强调色胶囊，选中块在标签之间滑动。返回选中项是否变化。
+pub fn tab_rail(
+    ctx: &mut UiCtx,
+    id: WidgetId,
+    rect: Rect,
+    labels: &[&str],
+    selected: &mut usize,
+) -> bool {
+    if labels.is_empty() {
+        return false;
+    }
+    let tokens = *ctx.tokens;
+    let item_height = tokens.control.h;
+    let step = item_height + tokens.space.s2;
+    let mut changed = false;
+    for index in 0..labels.len() {
+        let item = Rect::new(rect.x, rect.y + step * index as f32, rect.w, item_height);
+        let interaction = ctx.interact(id.child(index as u64), item);
+        if interaction.clicked && *selected != index {
+            *selected = index;
+            changed = true;
+        }
+        if interaction.hovered && *selected != index {
+            ctx.fill(item, tokens.radius.full, tokens.hover);
+        }
+    }
+    let target = *selected as f32;
+    let t = ctx.anim.appear(id.anim(1), target, target, SpringPreset::SNAPPY);
+    let pill = Rect::new(rect.x, rect.y + step * t, rect.w, item_height);
+    ctx.fill(pill, tokens.radius.full, tokens.accent);
+    for (index, label) in labels.iter().enumerate() {
+        let item = Rect::new(
+            rect.x + tokens.space.s3,
+            rect.y + step * index as f32,
+            (rect.w - tokens.space.s3 * 2.0).max(0.0),
+            item_height,
+        );
+        let color = if index == *selected {
+            tokens.accent_foreground
+        } else {
+            tokens.text_secondary
+        };
+        ctx.text_left(label, item, tokens.font.md, color, Some(item.w));
+    }
+    changed
+}
+
 fn scale_around_center(rect: Rect, scale: f32) -> Rect {
     let (cx, cy) = rect.center();
     let (w, h) = (rect.w * scale, rect.h * scale);
@@ -390,5 +437,62 @@ mod tests {
         }
         let scale = harness.anim.value(WidgetId::new(9).anim(1)).unwrap();
         assert!(scale < 1.0, "按压应缩放，实际 {scale}");
+    }
+
+    #[test]
+    fn tab_rail_selects_the_clicked_item() {
+        let mut harness = Harness::new();
+        let rect = Rect::new(0.0, 0.0, 160.0, 160.0);
+        let labels = ["播放", "歌单", "设置", "调整位置"];
+        let mut selected = 0usize;
+        let step = harness.tokens.control.h + harness.tokens.space.s2;
+        let inside = (rect.x + 20.0, rect.y + step * 2.0 + 10.0);
+        {
+            let mut ctx = harness.ctx(Pointer {
+                x: inside.0,
+                y: inside.1,
+                down: true,
+                pressed: true,
+                released: false,
+            });
+            assert!(!tab_rail(&mut ctx, WidgetId::new(5), rect, &labels, &mut selected));
+        }
+        harness.finish(Pointer {
+            x: inside.0,
+            y: inside.1,
+            down: true,
+            pressed: true,
+            released: false,
+        });
+        {
+            let mut ctx = harness.ctx(Pointer {
+                x: inside.0,
+                y: inside.1,
+                down: false,
+                pressed: false,
+                released: true,
+            });
+            assert!(tab_rail(&mut ctx, WidgetId::new(5), rect, &labels, &mut selected));
+        }
+        harness.finish(Pointer::idle());
+        assert_eq!(selected, 2);
+        assert_eq!(harness.input.regions().len(), labels.len(), "每个标签都应登记命中区域");
+    }
+
+    #[test]
+    fn tab_rail_ignores_empty_labels() {
+        let mut harness = Harness::new();
+        let mut selected = 0usize;
+        {
+            let mut ctx = harness.ctx(Pointer::idle());
+            assert!(!tab_rail(
+                &mut ctx,
+                WidgetId::new(6),
+                Rect::new(0.0, 0.0, 100.0, 100.0),
+                &[],
+                &mut selected
+            ));
+        }
+        assert!(harness.list.is_empty());
     }
 }

@@ -37,7 +37,7 @@ pub fn cover(ctx: &mut UiCtx, rect: Rect, texture: u32, opacity: f32) {
         uv: [0.0, 0.0, 1.0, 1.0],
         radius: tokens.radius.md,
         tint: Color::WHITE,
-        opacity,
+        opacity: opacity * ctx.opacity,
         texture,
     });
 }

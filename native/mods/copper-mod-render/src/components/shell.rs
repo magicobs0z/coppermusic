@@ -1,4 +1,4 @@
-//! 容器组件：页面壳、大型卡片、内部卡片、液态玻璃面板。
+//! 容器组件：页面壳、标题栏、主页面、大型卡片、内部卡片、液态玻璃面板。
 //!
 //! 卡片分级是硬规则：
 //! - 页面壳 / 大型卡片 = 阴影 + 描边；
@@ -9,7 +9,14 @@ use crate::PaintBlur;
 use crate::Rect;
 
 /// 页面壳：整页唯一的外框。阴影 + 描边 + 表面色。
-pub fn page_shell(ctx: &mut UiCtx, rect: Rect, content: impl FnOnce(&mut UiCtx, Rect)) {
+///
+/// 内容回调拿到的是同一个 `UiCtx<'a>`，因此可以在回调里用 [`UiCtx::set_tokens`]
+/// 换一套内置令牌表（壳浅色、内部深色）。
+pub fn page_shell<'a>(
+    ctx: &mut UiCtx<'a>,
+    rect: Rect,
+    content: impl FnOnce(&mut UiCtx<'a>, Rect),
+) {
     let tokens = *ctx.tokens;
     let radius = tokens.radius.lg;
     ctx.shadow(
@@ -24,8 +31,41 @@ pub fn page_shell(ctx: &mut UiCtx, rect: Rect, content: impl FnOnce(&mut UiCtx, 
     content(ctx, rect.inset(tokens.space.s4));
 }
 
+/// 标题栏：页面壳顶部的一行，左标题、右说明。无阴影、无描边。
+pub fn title_bar(ctx: &mut UiCtx, rect: Rect, title: &str, note: &str) {
+    let tokens = *ctx.tokens;
+    ctx.fill(rect, tokens.radius.md, tokens.surface_2);
+    let inner = rect.inset(tokens.space.s3);
+    let note_width = if note.is_empty() {
+        0.0
+    } else {
+        ctx.text.measure(note, tokens.font.sm).width + tokens.space.s3
+    };
+    let title_rect = Rect::new(inner.x, inner.y, (inner.w - note_width).max(0.0), inner.h);
+    ctx.text_left(title, title_rect, tokens.font.xl, tokens.text, Some(title_rect.w));
+    if note_width > 0.0 {
+        let note_rect = Rect::new(title_rect.right(), inner.y, note_width, inner.h);
+        ctx.text_right(note, note_rect, tokens.font.sm, tokens.text_secondary);
+    }
+}
+
+/// 主页面：页面壳里承载内容的深色面板。无阴影、无描边，只靠微色阶区分。
+pub fn main_page<'a>(
+    ctx: &mut UiCtx<'a>,
+    rect: Rect,
+    content: impl FnOnce(&mut UiCtx<'a>, Rect),
+) {
+    let tokens = *ctx.tokens;
+    ctx.fill(rect, tokens.radius.lg, tokens.bg);
+    content(ctx, rect.inset(tokens.space.s4));
+}
+
 /// 大型卡片：承载一组内容的卡片。阴影（双层）+ 描边 + 表面色。
-pub fn large_card(ctx: &mut UiCtx, rect: Rect, content: impl FnOnce(&mut UiCtx, Rect)) {
+pub fn large_card<'a>(
+    ctx: &mut UiCtx<'a>,
+    rect: Rect,
+    content: impl FnOnce(&mut UiCtx<'a>, Rect),
+) {
     let tokens = *ctx.tokens;
     let radius = tokens.radius.lg;
     for layer in tokens.shadow_raised {
@@ -37,21 +77,34 @@ pub fn large_card(ctx: &mut UiCtx, rect: Rect, content: impl FnOnce(&mut UiCtx, 
 }
 
 /// 内部卡片：壳里的内容分组。无阴影、无描边，只用 `surface_2`。
-pub fn inner_card(ctx: &mut UiCtx, rect: Rect, content: impl FnOnce(&mut UiCtx, Rect)) {
+pub fn inner_card<'a>(
+    ctx: &mut UiCtx<'a>,
+    rect: Rect,
+    content: impl FnOnce(&mut UiCtx<'a>, Rect),
+) {
     let tokens = *ctx.tokens;
     ctx.fill(rect, tokens.radius.md, tokens.surface_2);
     content(ctx, rect.inset(tokens.space.s3));
 }
 
 /// 内部卡片的次级分组（卡中卡）：用 `surface_3` 再提一档。
-pub fn inner_card_raised(ctx: &mut UiCtx, rect: Rect, content: impl FnOnce(&mut UiCtx, Rect)) {
+pub fn inner_card_raised<'a>(
+    ctx: &mut UiCtx<'a>,
+    rect: Rect,
+    content: impl FnOnce(&mut UiCtx<'a>, Rect),
+) {
     let tokens = *ctx.tokens;
     ctx.fill(rect, tokens.radius.md, tokens.surface_3);
     content(ctx, rect.inset(tokens.space.s2));
 }
 
 /// 液态玻璃面板：游戏内浮层用。模糊背景 + 描边 + 轻阴影。
-pub fn glass_panel(ctx: &mut UiCtx, rect: Rect, opacity: f32, content: impl FnOnce(&mut UiCtx, Rect)) {
+pub fn glass_panel<'a>(
+    ctx: &mut UiCtx<'a>,
+    rect: Rect,
+    opacity: f32,
+    content: impl FnOnce(&mut UiCtx<'a>, Rect),
+) {
     let tokens = *ctx.tokens;
     let radius = tokens.radius.lg;
     ctx.shadow(
@@ -68,7 +121,7 @@ pub fn glass_panel(ctx: &mut UiCtx, rect: Rect, opacity: f32, content: impl FnOn
         refraction: 14.0,
         darken: if tokens.is_dark() { 0.34 } else { 0.12 },
         tint: tokens.surface,
-        opacity,
+        opacity: opacity * ctx.opacity,
         highlight: 0.0,
     });
     ctx.stroke(rect, radius, 1.0, tokens.border);
@@ -92,6 +145,8 @@ mod tests {
                 "large" => large_card(&mut ctx, rect, |_, inner| content_rect = inner),
                 "inner" => inner_card(&mut ctx, rect, |_, inner| content_rect = inner),
                 "raised" => inner_card_raised(&mut ctx, rect, |_, inner| content_rect = inner),
+                "page" => main_page(&mut ctx, rect, |_, inner| content_rect = inner),
+                "title" => title_bar(&mut ctx, rect, "标题", "说明"),
                 _ => glass_panel(&mut ctx, rect, 1.0, |_, inner| content_rect = inner),
             }
         }
@@ -112,11 +167,48 @@ mod tests {
 
     #[test]
     fn inner_cards_have_neither_shadow_nor_border() {
-        for what in ["inner", "raised"] {
+        for what in ["inner", "raised", "page", "title"] {
             let (shadows, borders, _) = build(what);
             assert_eq!(shadows, 0, "{what} 不应有阴影");
             assert_eq!(borders, 0, "{what} 不应有描边");
         }
+    }
+
+    #[test]
+    fn main_page_uses_the_dark_background_token() {
+        let mut harness = Harness::new();
+        let rect = Rect::new(0.0, 0.0, 100.0, 100.0);
+        {
+            let mut ctx = harness.ctx(Pointer::idle());
+            main_page(&mut ctx, rect, |_, _| {});
+        }
+        let tokens = harness.tokens;
+        let filled = harness
+            .list
+            .primitives()
+            .iter()
+            .find_map(|primitive| match primitive {
+                crate::Primitive::Rect(rect) => Some(rect.color),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(filled, tokens.bg);
+    }
+
+    #[test]
+    fn title_bar_draws_title_and_note() {
+        let mut harness = Harness::new();
+        {
+            let mut ctx = harness.ctx(Pointer::idle());
+            title_bar(&mut ctx, Rect::new(0.0, 0.0, 300.0, 44.0), "标题", "说明");
+        }
+        let texts = harness
+            .list
+            .primitives()
+            .iter()
+            .filter(|primitive| matches!(primitive, crate::Primitive::Text(_)))
+            .count();
+        assert_eq!(texts, 2);
     }
 
     #[test]
