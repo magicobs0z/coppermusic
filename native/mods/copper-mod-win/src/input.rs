@@ -16,6 +16,8 @@ struct Raw {
     down: bool,
     pressed: bool,
     released: bool,
+    /// 累计滚轮增量（正值向下），渲染线程取走后清零。
+    wheel: f32,
     seen: bool,
 }
 
@@ -77,6 +79,7 @@ pub fn pointer(overlay_width: f32, overlay_height: f32) -> Option<Pointer> {
             down: state.down,
             pressed: state.pressed,
             released: state.released,
+            wheel: state.wheel,
         })
     }
 }
@@ -86,6 +89,7 @@ pub fn clear_edges() {
     let mut state = raw().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     state.pressed = false;
     state.released = false;
+    state.wheel = 0.0;
 }
 
 fn hook_thread() {
@@ -121,7 +125,7 @@ unsafe extern "system" fn hook_proc(
 ) -> windows::Win32::Foundation::LRESULT {
     use windows::Win32::Foundation::LRESULT;
     use windows::Win32::UI::WindowsAndMessaging::{
-        CallNextHookEx, MSLLHOOKSTRUCT, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+        CallNextHookEx, MSLLHOOKSTRUCT, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
     };
 
     if code < 0 {
@@ -143,6 +147,11 @@ unsafe extern "system" fn hook_proc(
             WM_LBUTTONUP => {
                 state.down = false;
                 state.released = true;
+            }
+            WM_MOUSEWHEEL => {
+                // 高位字是有符号的滚动量，一格 120；向前滚为正，这里翻成向下为正。
+                let delta = ((wparam.0 >> 16) as i16) as f32 / 120.0;
+                state.wheel += -delta;
             }
             _ => {}
         }

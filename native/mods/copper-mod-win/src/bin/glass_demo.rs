@@ -128,7 +128,23 @@ fn main() -> Result<()> {
         let _ = feature;
 
         let started = Instant::now();
+        // 截图自检用：COPPER_DEMO_TAB 指定标签页，COPPER_DEMO_ADJUST=1 切到调整位置模式。
+        let demo_tab = std::env::var("COPPER_DEMO_TAB")
+            .ok()
+            .and_then(|value| value.parse::<usize>().ok())
+            .unwrap_or(0);
+        let demo_adjust = std::env::var("COPPER_DEMO_ADJUST")
+            .map(|value| value == "1")
+            .unwrap_or(false);
         let mut message = MSG::default();
+        // 截图自检用：COPPER_DEMO_DUMP 指定 BMP 路径，把后备缓冲读回磁盘
+        // （无显示器的会话里屏幕抓取拿不到 D3D 内容，读回是唯一可靠的自检方式）。
+        let dump_path = std::env::var("COPPER_DEMO_DUMP").ok();
+        let dump_frame = std::env::var("COPPER_DEMO_DUMP_FRAME")
+            .ok()
+            .and_then(|value| value.parse::<u32>().ok())
+            .unwrap_or(30);
+        let mut frame = 0u32;
         loop {
             while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
                 if message.message == WM_QUIT {
@@ -147,13 +163,78 @@ fn main() -> Result<()> {
                     DrawList::new(Rect::new(0.0, 0.0, width, height));
                 paint_background(&mut background, width, height, time);
                 CopperPlayerMod::render_draw_list(&swapchain, &background, false);
-                let glass = CopperPlayerMod::glass_demo_list(width, height);
+                let glass =
+                    CopperPlayerMod::glass_demo_list_at(width, height, demo_tab, demo_adjust);
                 CopperPlayerMod::render_draw_list(&swapchain, &glass, true);
+                frame += 1;
+                if let Some(path) = dump_path.as_deref() {
+                    if frame == dump_frame {
+                        dump_backbuffer(&swapchain, path)?;
+                    }
+                }
                 let _ = swapchain.Present(1, DXGI_PRESENT(0));
             }
             std::thread::sleep(Duration::from_millis(16));
         }
     }
+}
+
+/// 把交换链的后备缓冲读回并写成 24 位 BMP（自检用，不依赖桌面合成）。
+unsafe fn dump_backbuffer(swapchain: &IDXGISwapChain, path: &str) -> Result<()> {
+    use windows::Win32::Graphics::Direct3D11::{
+        D3D11_CPU_ACCESS_READ, D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ, D3D11_TEXTURE2D_DESC,
+        D3D11_USAGE_STAGING, ID3D11Texture2D,
+    };
+
+    let device: ID3D11Device = swapchain.GetDevice()?;
+    let context: ID3D11DeviceContext = device.GetImmediateContext()?;
+    let back: ID3D11Texture2D = swapchain.GetBuffer(0)?;
+    let mut desc = D3D11_TEXTURE2D_DESC::default();
+    back.GetDesc(&mut desc);
+    let staging_desc = D3D11_TEXTURE2D_DESC {
+        Usage: D3D11_USAGE_STAGING,
+        CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+        BindFlags: 0,
+        ..desc
+    };
+    let mut staging: Option<ID3D11Texture2D> = None;
+    device.CreateTexture2D(&staging_desc, None, Some(&mut staging))?;
+    let staging = staging.expect("staging");
+    context.CopyResource(&staging, &back);
+    let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+    context.Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
+    let pitch = mapped.RowPitch as usize;
+    let width = desc.Width as usize;
+    let height = desc.Height as usize;
+    let pixels = std::slice::from_raw_parts(mapped.pData as *const u8, pitch * height);
+
+    let row_size = (width * 3 + 3) / 4 * 4;
+    let mut bmp = Vec::with_capacity(54 + row_size * height);
+    bmp.extend_from_slice(b"BM");
+    bmp.extend_from_slice(&((54 + row_size * height) as u32).to_le_bytes());
+    bmp.extend_from_slice(&0u32.to_le_bytes());
+    bmp.extend_from_slice(&54u32.to_le_bytes());
+    bmp.extend_from_slice(&40u32.to_le_bytes());
+    bmp.extend_from_slice(&(width as i32).to_le_bytes());
+    bmp.extend_from_slice(&(height as i32).to_le_bytes());
+    bmp.extend_from_slice(&1u16.to_le_bytes());
+    bmp.extend_from_slice(&24u16.to_le_bytes());
+    bmp.extend_from_slice(&0u32.to_le_bytes());
+    bmp.extend_from_slice(&((row_size * height) as u32).to_le_bytes());
+    bmp.extend_from_slice(&[0u8; 16]);
+    for row in (0..height).rev() {
+        let line = &pixels[row * pitch..row * pitch + width * 4];
+        for column in 0..width {
+            bmp.push(line[column * 4]);
+            bmp.push(line[column * 4 + 1]);
+            bmp.push(line[column * 4 + 2]);
+        }
+        bmp.resize(bmp.len() + (row_size - width * 3), 0);
+    }
+    context.Unmap(&staging, 0);
+    std::fs::write(path, bmp)?;
+    eprintln!("[copper-mod] 已读回 {width}x{height} 到 {path}");
+    Ok(())
 }
 
 fn paint_background(list: &mut DrawList, width: f32, height: f32, time: f32) {

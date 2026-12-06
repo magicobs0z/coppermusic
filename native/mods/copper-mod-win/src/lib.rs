@@ -158,6 +158,18 @@ pub fn glass_demo_list(width: f32, height: f32) -> copper_mod_render::DrawList {
     overlay::build(None, width, height)
 }
 
+/// 独立验证程序用：强制指定标签页与「调整位置」模式，便于逐页截图自检。
+#[cfg(windows)]
+#[doc(hidden)]
+pub fn glass_demo_list_at(
+    width: f32,
+    height: f32,
+    tab: usize,
+    adjust: bool,
+) -> copper_mod_render::DrawList {
+    overlay::build_at(None, width, height, tab, adjust)
+}
+
 /// 独立验证程序的渲染入口，复用游戏内模组的 D3D11 玻璃管线。
 #[cfg(windows)]
 #[doc(hidden)]
