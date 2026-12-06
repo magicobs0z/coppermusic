@@ -15,6 +15,7 @@
 //! 两条链路都不阻塞、不做网络 IO。
 
 use crate::catalog::{Commands, ProvidersState};
+use crate::images::CoverCache;
 use crate::now_playing;
 use crate::overlay_data::{
     feedback_toast, sync_lyrics, Data, Intent, Lyrics, Popover, QueueView, RpcView,
@@ -184,6 +185,8 @@ struct Overlay {
     pages: Pages,
     widgets: [Widget; 4],
     lyrics: Lyrics,
+    /// 封面图集缓存：每帧把后台解码结果写进图集。
+    covers: CoverCache,
     rpc: RpcView,
     queue: QueueView,
     bar: PlayBar,
@@ -221,6 +224,7 @@ fn state() -> &'static Mutex<Overlay> {
             pages: Pages::default(),
             widgets,
             lyrics: Lyrics::default(),
+            covers: CoverCache::new(),
             rpc: RpcView::default(),
             queue: QueueView::default(),
             bar: PlayBar::default(),
@@ -276,6 +280,7 @@ fn build_with(
         core.refresh();
     }
     sync_lyrics(&mut overlay.lyrics, core);
+    overlay.covers.update();
     let data = core.map_or_else(Data::placeholder, Data::collect);
 
     // RPC 视图与队列视图：先结算在途命令，再与快照对齐。
@@ -424,6 +429,7 @@ fn build_with(
             input,
             widgets,
             lyrics,
+            covers,
             rpc,
             queue,
             bar,
@@ -482,6 +488,7 @@ fn build_with(
                 core,
                 &data,
                 lyrics,
+                covers,
                 rpc,
                 queue,
                 bar,
@@ -671,6 +678,7 @@ fn draw_shell<'a>(
     core: Option<&ModCore>,
     data: &Data,
     lyrics: &Lyrics,
+    covers: &mut CoverCache,
     rpc: &RpcView,
     queue: &QueueView,
     bar: &mut PlayBar,
@@ -794,7 +802,7 @@ fn draw_shell<'a>(
         }
         if page_rect.w > 0.0 && page_rect.h > 0.0 {
             shell::glass_inset(ctx, page_rect, style, 1.0, |ctx, inner| {
-                draw_page(ctx, inner, core, data, lyrics, rpc, intent, pages);
+                draw_page(ctx, inner, core, data, lyrics, covers, rpc, intent, pages);
             });
         }
         if bar_rect.w > 0.0 && bar_rect.h > 0.0 {
@@ -826,6 +834,7 @@ fn draw_page(
     core: Option<&ModCore>,
     data: &Data,
     lyrics: &Lyrics,
+    covers: &mut CoverCache,
     rpc: &RpcView,
     intent: &mut Intent,
     pages: &mut Pages,
@@ -850,6 +859,7 @@ fn draw_page(
             &mut pages.nav,
             intent,
             data,
+            covers,
         ),
         Page::Artist => pages.artist.draw(
             ctx,
@@ -858,6 +868,7 @@ fn draw_page(
             &mut pages.commands,
             &mut pages.nav,
             data,
+            covers,
         ),
         Page::Discover => page_discover::draw(
             ctx,
@@ -868,6 +879,7 @@ fn draw_page(
             &mut pages.commands,
             &mut pages.nav,
             &data.track_id,
+            covers,
         ),
         Page::Library => page_library::draw(
             ctx,
@@ -1018,45 +1030,7 @@ fn draw_lyric(ctx: &mut UiCtx, rect: Rect, data: &Data, lyrics: &Lyrics) {
     let tokens = *ctx.tokens;
     shell::soft_backdrop(ctx, rect);
     let content = rect.inset(tokens.space.s3);
-    if lyrics.lines.is_empty() {
-        ctx.text_centered(
-            i18n::t("lyricsEmpty"),
-            content,
-            tokens.font.md,
-            tokens.text_secondary,
-        );
-        return;
-    }
-    let line_height = tokens.font.lg + tokens.space.s3;
-    let visible = (content.h / line_height).floor().max(1.0);
-    let total = lyrics.lines.len() as f32 * line_height;
-    let max_offset = (total - content.h).max(0.0);
-    let current = crate::overlay_data::current_line(lyrics, data.position_ms);
-    let target = (current as f32 * line_height - (visible - 1.0) * 0.5 * line_height)
-        .clamp(0.0, max_offset);
-    let offset = ctx.anim.appear(
-        ID_LYRIC_SCROLL.anim(1),
-        target,
-        target,
-        SpringPreset::GENTLE,
-    );
-    let first = (offset / line_height).floor().max(0.0) as usize;
-    // 裁剪通道：行可以画到内容区外，由后端 scissor 裁掉。
-    ctx.clip_push(content);
-    for index in first..lyrics.lines.len() {
-        let top = content.y + index as f32 * line_height - offset;
-        if top + line_height < content.y || top > content.bottom() {
-            continue;
-        }
-        let (size, color) = if index == current {
-            (tokens.font.lg, tokens.text)
-        } else {
-            (tokens.font.md, tokens.text_secondary)
-        };
-        let line_rect = Rect::new(content.x, top, content.w, line_height);
-        ctx.text_left(&lyrics.lines[index], line_rect, size, color, Some(content.w));
-    }
-    ctx.clip_pop();
+    crate::pages::draw_lyrics(ctx, content, ID_LYRIC_SCROLL, lyrics, data.position_ms);
 }
 
 /// 歌曲进度：浅色玻璃 + 当前时间 / 总时长 + 胶囊进度条。

@@ -25,6 +25,8 @@ fn start() {
             core.spawn_rpc();
             // 登录二维码的图片形式在后台线程用 WIC 解码。
             crate::qr::start();
+            // 封面在后台线程拉取并解码，渲染线程只做图集写入。
+            crate::images::start();
             let _ = CORE.set(core);
         }
         Err(error) => {

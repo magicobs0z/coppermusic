@@ -10,7 +10,9 @@
 use copper_mod_core::{Entry, ModCore, Poll, RequestOptions};
 use copper_mod_render::components::{Toast, ToastKind};
 use copper_mod_render::i18n;
-use player_ipc::{flags, quality as quality_code, repeat, status, QueueItemSnapshot, StateSnapshot};
+use player_ipc::{
+    flags, lyric_flags, quality as quality_code, repeat, status, QueueItemSnapshot, StateSnapshot,
+};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
@@ -28,13 +30,13 @@ pub const QUALITY_KEYS: [&str; 5] = ["128k", "320k", "flac", "flac24bit", "hires
 
 /// 独立验证程序的占位歌词（修订号固定，只在无后端时使用）。
 const DEMO_LYRIC_HASH: u64 = 1;
-const DEMO_LYRICS: [(&str, u32); 6] = [
-    ("把夜色折成一条河", 0),
-    ("铜色的灯在窗外沉默", 18_000),
-    ("我们踩着同一段节拍", 42_000),
-    ("直到潮水退回海岸", 66_000),
-    ("旧城的钟敲了又停", 96_000),
-    ("天亮之前再唱一遍", 128_000),
+const DEMO_LYRICS: [(&str, &str, u32); 6] = [
+    ("把夜色折成一条河", "Fold the night into a river", 0),
+    ("铜色的灯在窗外沉默", "Copper lamps keep quiet outside", 18_000),
+    ("我们踩着同一段节拍", "We step on the same beat", 42_000),
+    ("直到潮水退回海岸", "Until the tide returns to shore", 66_000),
+    ("旧城的钟敲了又停", "The old town bell rings and stops", 96_000),
+    ("天亮之前再唱一遍", "Sing it once more before dawn", 128_000),
 ];
 
 /// 播放模式：循环档位与随机组合成四态，播放栏一个按钮循环切换。
@@ -248,12 +250,15 @@ impl Data {
 pub struct Lyrics {
     pub hash: u64,
     pub lines: Vec<String>,
+    /// 与 `lines` 等长；没有翻译的行是空串。
+    pub translations: Vec<String>,
     pub starts: Vec<u32>,
 }
 
 /// 歌词块换了才重建行文本；每帧只做一次修订号比较。
 ///
 /// 独立验证程序（没有后端）用一组占位歌词检查排版，真实运行时只会用后端的歌词块。
+/// 歌词块里带翻译的行，文本以 `\0` 分隔主歌词与翻译。
 pub fn sync_lyrics(lyrics: &mut Lyrics, core: Option<&ModCore>) {
     let source = core.and_then(ModCore::lyrics);
     let hash = match source.as_ref() {
@@ -266,21 +271,30 @@ pub fn sync_lyrics(lyrics: &mut Lyrics, core: Option<&ModCore>) {
     }
     lyrics.hash = hash;
     lyrics.lines.clear();
+    lyrics.translations.clear();
     lyrics.starts.clear();
     if let Some(source) = source {
         for line in source.2.iter() {
-            let text = line.text.split('\0').next().unwrap_or_default().trim();
+            let mut parts = line.text.split('\0');
+            let text = parts.next().unwrap_or_default().trim();
             if text.is_empty() {
                 continue;
             }
+            let translation = if line.flags & lyric_flags::HAS_TRANSLATION != 0 {
+                parts.next().unwrap_or_default().trim()
+            } else {
+                ""
+            };
             lyrics.lines.push(text.to_owned());
+            lyrics.translations.push(translation.to_owned());
             lyrics.starts.push(line.start_ms);
         }
         return;
     }
     if core.is_none() {
-        for (text, start) in DEMO_LYRICS {
+        for (text, translation, start) in DEMO_LYRICS {
             lyrics.lines.push(text.to_owned());
+            lyrics.translations.push(translation.to_owned());
             lyrics.starts.push(start);
         }
     }

@@ -5,6 +5,7 @@
 //! 歌手页走 `catalog.artist`，目前只有网易云支持。
 
 use crate::catalog::{self, CatalogPlaylist, Commands, PageState, Query, TrackItem};
+use crate::images::CoverCache;
 use crate::overlay_data::{Data, Intent, PlayMode};
 use crate::pages::{self, Nav};
 use copper_mod_core::{ModCore, Poll, RequestOptions};
@@ -74,7 +75,7 @@ impl PlaylistState {
                 id: self.id.clone(),
                 provider: self.provider.clone(),
                 name: self.name.clone(),
-                cover_url: String::new(),
+                cover_url: catalog::demo_cover_url(),
                 track_count: self.track_count,
                 creator: i18n::t("demoCreator").to_owned(),
                 description: i18n::t("demoDescription").to_owned(),
@@ -198,6 +199,7 @@ impl PlaylistState {
         nav: &mut Nav,
         intent: &mut Intent,
         data: &Data,
+        covers: &mut CoverCache,
     ) {
         let tokens = *ctx.tokens;
         if rect.w <= 0.0 || rect.h <= 0.0 {
@@ -268,10 +270,18 @@ impl PlaylistState {
             crate::page_search::play_tracks(core, commands, &self.tracks.items, 0);
         }
 
+        // 标题行：返回 + 封面 + 名称 + 曲目数。
+        let cover_rect = Rect::new(back.right() + tokens.space.s2, rect.y, button, button);
+        let cover_url = self
+            .info
+            .as_ref()
+            .map(|info| info.cover_url.clone())
+            .unwrap_or_default();
+        pages::cover_image(ctx, cover_rect, &cover_url, covers, Icon::ListMusic);
         let title_rect = Rect::new(
-            back.right() + tokens.space.s2,
+            cover_rect.right() + tokens.space.s2,
             rect.y,
-            (play_all.x - tokens.space.s3 - back.right() - tokens.space.s2).max(0.0),
+            (play_all.x - tokens.space.s3 - cover_rect.right() - tokens.space.s2).max(0.0),
             button,
         );
         let count = i18n::t_with("trackCount", &[("count", &self.track_count.to_string())]);
@@ -450,7 +460,7 @@ impl ArtistState {
             artist: catalog::ArtistInfo {
                 id: self.id.clone(),
                 name: self.name.clone(),
-                avatar_url: String::new(),
+                avatar_url: catalog::demo_cover_url(),
                 bio: "独立验证程序的占位歌手简介。".to_owned(),
             },
             hot_songs: catalog::demo_tracks(8),
@@ -458,13 +468,13 @@ impl ArtistState {
                 catalog::AlbumItem {
                     id: "1".to_owned(),
                     name: "夜航".to_owned(),
-                    cover_url: String::new(),
+                    cover_url: catalog::demo_cover_url(),
                     track_count: 12,
                 },
                 catalog::AlbumItem {
                     id: "2".to_owned(),
                     name: "铜色黎明".to_owned(),
-                    cover_url: String::new(),
+                    cover_url: catalog::demo_cover_url(),
                     track_count: 9,
                 },
             ],
@@ -490,6 +500,7 @@ impl ArtistState {
         commands: &mut Commands,
         nav: &mut Nav,
         data: &Data,
+        covers: &mut CoverCache,
     ) {
         let tokens = *ctx.tokens;
         if rect.w <= 0.0 || rect.h <= 0.0 {
@@ -510,10 +521,18 @@ impl ArtistState {
         let play_label = i18n::t("playAll");
         let play_w = ctx.text.measure(play_label, tokens.font.md).width + tokens.space.s5;
         let play = Rect::new(rect.right() - play_w, rect.y, play_w, button);
+        // 标题行：返回 + 头像 + 名称。
+        let avatar_rect = Rect::new(back.right() + tokens.space.s2, rect.y, button, button);
+        let avatar_url = self
+            .detail
+            .value()
+            .map(|detail| detail.artist.avatar_url.clone())
+            .unwrap_or_default();
+        pages::cover_image(ctx, avatar_rect, &avatar_url, covers, Icon::User);
         let title_rect = Rect::new(
-            back.right() + tokens.space.s2,
+            avatar_rect.right() + tokens.space.s2,
             rect.y,
-            (play.x - tokens.space.s3 - back.right() - tokens.space.s2).max(0.0),
+            (play.x - tokens.space.s3 - avatar_rect.right() - tokens.space.s2).max(0.0),
             button,
         );
         let name = self
@@ -571,7 +590,7 @@ impl ArtistState {
         let albums = Rect::new(songs.right() + gap, body.y, (body.right() - songs.right() - gap).max(0.0), body.h);
 
         draw_artist_songs(ctx, songs, self, &detail, core, commands, nav, data);
-        draw_artist_albums(ctx, albums, self, &detail);
+        draw_artist_albums(ctx, albums, self, &detail, covers);
     }
 }
 
@@ -662,6 +681,7 @@ fn draw_artist_albums(
     rect: Rect,
     state: &mut ArtistState,
     detail: &catalog::ArtistDetailData,
+    covers: &mut CoverCache,
 ) {
     let tokens = *ctx.tokens;
     if rect.w <= 0.0 {
@@ -702,15 +722,17 @@ fn draw_artist_albums(
                 let row = frame.row(index, row_h);
                 let album = &detail.albums[index];
                 let size = tokens.font.lg;
-                ctx.icon(
-                    Icon::Disc3,
+                pages::cover_image(
+                    ctx,
                     Rect::new(
                         row.x + tokens.space.s2,
                         row.y + (row.h - size) * 0.5,
                         size,
                         size,
                     ),
-                    tokens.text_secondary,
+                    &album.cover_url,
+                    covers,
+                    Icon::Disc3,
                 );
                 let count = i18n::t_with(
                     "trackCount",

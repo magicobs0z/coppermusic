@@ -3,11 +3,10 @@
 //! 播放控制已经拆到底部常驻播放栏，这一页只负责「现在放的是什么」与歌词。
 //! 歌词没有卡片，内容直接压在深色玻璃上，靠裁剪通道限制在内容区内。
 
-use crate::overlay_data::{current_line, Data, Lyrics};
-use copper_mod_render::anim::SpringPreset;
+use crate::overlay_data::{Data, Lyrics};
+use crate::pages;
 use copper_mod_render::components::{display, UiCtx, WidgetId};
 use copper_mod_render::icons::Icon;
-use copper_mod_render::i18n;
 use copper_mod_render::Rect;
 
 const ID_LYRIC_SCROLL: WidgetId = WidgetId::new(300);
@@ -81,67 +80,5 @@ pub fn draw(ctx: &mut UiCtx, rect: Rect, data: &Data, lyrics: &Lyrics) {
         right.w,
         (right.bottom() - top).max(0.0),
     );
-    draw_lyrics(ctx, body, data, lyrics);
-}
-
-/// 滚动歌词：当前行高亮并自动居中，无歌词时给出空态。
-fn draw_lyrics(ctx: &mut UiCtx, rect: Rect, data: &Data, lyrics: &Lyrics) {
-    let tokens = *ctx.tokens;
-    if rect.h <= 0.0 {
-        return;
-    }
-    if lyrics.lines.is_empty() {
-        let title_h = tokens.font.md + tokens.space.s2;
-        let hint_h = tokens.font.xs + tokens.space.s2;
-        let top = rect.y + (rect.h - title_h - hint_h) * 0.5;
-        ctx.text_centered(
-            i18n::t("lyricsEmpty"),
-            Rect::new(rect.x, top, rect.w, title_h),
-            tokens.font.md,
-            tokens.text_secondary,
-        );
-        ctx.text_centered(
-            i18n::t("lyricsEmptyHint"),
-            Rect::new(rect.x, top + title_h, rect.w, hint_h),
-            tokens.font.xs,
-            tokens.text_disabled,
-        );
-        return;
-    }
-
-    let line_height = tokens.font.lg + tokens.space.s3;
-    let visible = (rect.h / line_height).floor().max(1.0);
-    let total = lyrics.lines.len() as f32 * line_height;
-    let max_offset = (total - rect.h).max(0.0);
-    let current = current_line(lyrics, data.position_ms);
-    let target = (current as f32 * line_height - (visible - 1.0) * 0.5 * line_height)
-        .clamp(0.0, max_offset);
-    let offset = ctx.anim.appear(
-        ID_LYRIC_SCROLL.anim(1),
-        target,
-        target,
-        SpringPreset::GENTLE,
-    );
-    let first = (offset / line_height).floor().max(0.0) as usize;
-    // 裁剪通道：行可以画到内容区外，由后端 scissor 裁掉。
-    ctx.clip_push(rect);
-    for index in first..lyrics.lines.len() {
-        let top = rect.y + index as f32 * line_height - offset;
-        if top + line_height < rect.y || top > rect.bottom() {
-            continue;
-        }
-        let (size, color) = if index == current {
-            (tokens.font.lg, tokens.text)
-        } else {
-            (tokens.font.md, tokens.text_secondary)
-        };
-        ctx.text_left(
-            &lyrics.lines[index],
-            Rect::new(rect.x, top, rect.w, line_height),
-            size,
-            color,
-            Some(rect.w),
-        );
-    }
-    ctx.clip_pop();
+    pages::draw_lyrics(ctx, body, ID_LYRIC_SCROLL, lyrics, data.position_ms);
 }

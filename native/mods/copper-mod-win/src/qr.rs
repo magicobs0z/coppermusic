@@ -341,9 +341,21 @@ pub fn demo_data_url() -> String {
 /// 用 WIC 解码 PNG / JPEG。只能在后台线程调用。
 #[cfg(windows)]
 fn decode_image(bytes: &[u8]) -> Option<QrImage> {
+    decode_impl(bytes, None)
+}
+
+/// 解码并缩放到 `size × size`，返回 BGRA 字节。只能在后台线程调用。
+#[cfg(windows)]
+pub fn decode_scaled(bytes: &[u8], size: u32) -> Option<Vec<u8>> {
+    decode_impl(bytes, Some(size)).map(|image| image.bgra)
+}
+
+#[cfg(windows)]
+fn decode_impl(bytes: &[u8], size: Option<u32>) -> Option<QrImage> {
     use windows::Win32::Graphics::Imaging::{
-        CLSID_WICImagingFactory, GUID_WICPixelFormat32bppBGRA, IWICImagingFactory,
-        WICBitmapDitherTypeNone, WICBitmapPaletteTypeCustom, WICDecodeMetadataCacheOnDemand,
+        CLSID_WICImagingFactory, GUID_WICPixelFormat32bppBGRA, IWICBitmapScaler, IWICImagingFactory,
+        WICBitmapDitherTypeNone, WICBitmapInterpolationModeFant, WICBitmapPaletteTypeCustom,
+        WICDecodeMetadataCacheOnDemand,
     };
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
@@ -364,16 +376,37 @@ fn decode_image(bytes: &[u8]) -> Option<QrImage> {
             .ok()?;
         let frame = decoder.GetFrame(0).ok()?;
         let converter = factory.CreateFormatConverter().ok()?;
-        converter
-            .Initialize(
-                &frame,
-                &GUID_WICPixelFormat32bppBGRA,
-                WICBitmapDitherTypeNone,
-                None,
-                0.0,
-                WICBitmapPaletteTypeCustom,
-            )
-            .ok()?;
+        // 需要缩放时先过一层缩放器，再转成 BGRA。
+        match size {
+            Some(size) => {
+                let scaler: IWICBitmapScaler = factory.CreateBitmapScaler().ok()?;
+                scaler
+                    .Initialize(&frame, size, size, WICBitmapInterpolationModeFant)
+                    .ok()?;
+                converter
+                    .Initialize(
+                        &scaler,
+                        &GUID_WICPixelFormat32bppBGRA,
+                        WICBitmapDitherTypeNone,
+                        None,
+                        0.0,
+                        WICBitmapPaletteTypeCustom,
+                    )
+                    .ok()?;
+            }
+            None => {
+                converter
+                    .Initialize(
+                        &frame,
+                        &GUID_WICPixelFormat32bppBGRA,
+                        WICBitmapDitherTypeNone,
+                        None,
+                        0.0,
+                        WICBitmapPaletteTypeCustom,
+                    )
+                    .ok()?;
+            }
+        }
         let mut width = 0u32;
         let mut height = 0u32;
         converter.GetSize(&mut width, &mut height).ok()?;
@@ -396,6 +429,11 @@ fn decode_image(bytes: &[u8]) -> Option<QrImage> {
 
 #[cfg(not(windows))]
 fn decode_image(_bytes: &[u8]) -> Option<QrImage> {
+    None
+}
+
+#[cfg(not(windows))]
+pub fn decode_scaled(_bytes: &[u8], _size: u32) -> Option<Vec<u8>> {
     None
 }
 

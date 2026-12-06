@@ -10,6 +10,7 @@ use crate::overlay_data::Feedback;
 use copper_mod_core::{ModCore, Poll, RequestOptions};
 use copper_mod_render::i18n;
 use serde_json::{json, Value};
+use std::sync::OnceLock;
 
 /// 一条曲目：保留原始 JSON（播放 / 入队都要原样回传）。
 #[derive(Debug, Clone, PartialEq)]
@@ -884,12 +885,20 @@ pub fn demo_catalog_playlists(count: usize) -> Vec<CatalogPlaylist> {
             id: format!("demo:playlist:{index}"),
             provider: Some("wy".to_owned()),
             name: NAMES[index % NAMES.len()].to_owned(),
-            cover_url: String::new(),
+            cover_url: demo_cover_url(),
             track_count: 18 + index as u64 * 5,
             creator: "铜傀儡".to_owned(),
             description: "独立验证程序的占位歌单。".to_owned(),
         })
         .collect()
+}
+
+/// 独立验证程序的占位封面地址：环境变量 `COPPER_DEMO_COVER` 给了地址就都用它，
+/// 用来在没有后端的环境里自检封面流（拉取 → 解码 → 图集 → 绘制）。
+pub fn demo_cover_url() -> String {
+    static URL: OnceLock<String> = OnceLock::new();
+    URL.get_or_init(|| std::env::var("COPPER_DEMO_COVER").unwrap_or_default())
+        .clone()
 }
 
 /// 没有后端时的占位榜单。

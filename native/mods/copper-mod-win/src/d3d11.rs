@@ -53,6 +53,9 @@ struct Gpu {
     /// 第二张贴图（索引 1）：登录二维码的图片形式。
     extra_srv: Option<ID3D11ShaderResourceView>,
     extra_hash: u64,
+    /// 第三张贴图（索引 2）：封面图集。
+    cover_atlas_srv: Option<ID3D11ShaderResourceView>,
+    cover_atlas_hash: u64,
     /// 文本图集（0 号纹理的 R8 覆盖率）。
     atlas_srv: Option<ID3D11ShaderResourceView>,
     backdrop: Option<Backdrop>,
@@ -533,6 +536,8 @@ impl Gpu {
             cover_hash: 0,
             extra_srv: None,
             extra_hash: 0,
+            cover_atlas_srv: None,
+            cover_atlas_hash: 0,
             atlas_srv: None,
             backdrop: None,
             vertices: Vec::with_capacity(MAX_VERTICES),
@@ -581,6 +586,7 @@ impl Gpu {
             self.update_cover(core)?;
         }
         self.update_extra()?;
+        self.update_covers()?;
         self.sync_atlas()?;
         self.vertices.clear();
         self.indices.clear();
@@ -791,20 +797,18 @@ impl Gpu {
         };
         self.context.PSSetShader(shader, None);
         let srv = match batch.kind {
-            // 索引 1 是登录二维码的图片形式，其余走封面贴图。
-            BatchKind::Image => {
-                if batch.texture == 1 {
-                    self.extra_srv.clone()
-                } else {
-                    self.cover_srv.clone()
-                }
-            }
+            // 索引 1 是登录二维码的图片形式，索引 2 是封面图集，其余走封面贴图。
+            BatchKind::Image => match batch.texture {
+                1 => self.extra_srv.clone(),
+                2 => self.cover_atlas_srv.clone(),
+                _ => self.cover_srv.clone(),
+            },
             BatchKind::Text => self.atlas_srv.clone(),
             BatchKind::Blur => None,
             BatchKind::Ui => None,
         };
-        if batch.kind == BatchKind::Text && srv.is_none() {
-            // 字体不可用时没有图集：跳过文本批次，其余照常绘制。
+        // 贴图还没上传（字体不可用、封面未解码）时整批跳过，不采样未绑定纹理。
+        if srv.is_none() && matches!(batch.kind, BatchKind::Text | BatchKind::Image) {
             return;
         }
         if batch.kind == BatchKind::Blur {
@@ -940,6 +944,56 @@ impl Gpu {
             .map_err(|error| format!("CreateShaderResourceView(extra): {error}"))?;
         self.extra_srv = srv;
         self.extra_hash = id;
+        Ok(())
+    }
+
+    /// 第三张贴图（索引 2）：封面图集。内容由 `images` 模块提供，版本号变了才重新上传。
+    unsafe fn update_covers(&mut self) -> Result<(), String> {
+        let Some((version, pixels)) = crate::images::current_atlas() else {
+            return Ok(());
+        };
+        let size = crate::images::ATLAS_SIZE;
+        let expected = (size * size * 4) as usize;
+        if pixels.len() != expected {
+            return Err(format!(
+                "封面图集尺寸不符：期望 {expected} 字节，实际 {}",
+                pixels.len()
+            ));
+        }
+        if version == self.cover_atlas_hash && self.cover_atlas_srv.is_some() {
+            return Ok(());
+        }
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: size,
+            Height: size,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_IMMUTABLE,
+            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        let data = D3D11_SUBRESOURCE_DATA {
+            pSysMem: pixels.as_ptr() as *const c_void,
+            SysMemPitch: size * 4,
+            SysMemSlicePitch: size * size * 4,
+        };
+        let mut texture: Option<ID3D11Texture2D> = None;
+        self.device
+            .CreateTexture2D(&desc, Some(&data), Some(&mut texture))
+            .map_err(|error| format!("CreateTexture2D(cover atlas): {error}"))?;
+        let texture = texture.ok_or("CreateTexture2D(cover atlas) 未返回纹理")?;
+        let mut srv = None;
+        self.device
+            .CreateShaderResourceView(&texture, None, Some(&mut srv))
+            .map_err(|error| format!("CreateShaderResourceView(cover atlas): {error}"))?;
+        self.cover_atlas_srv = srv;
+        self.cover_atlas_hash = version;
         Ok(())
     }
 

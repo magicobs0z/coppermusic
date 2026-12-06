@@ -42,6 +42,19 @@ pub fn cover(ctx: &mut UiCtx, rect: Rect, texture: u32, opacity: f32) {
     });
 }
 
+/// 贴图的一块区域（`uv` 是图集里的归一化矩形），用于封面图集。
+pub fn cover_uv(ctx: &mut UiCtx, rect: Rect, texture: u32, uv: [f32; 4], opacity: f32) {
+    let tokens = *ctx.tokens;
+    ctx.list.push_image(PaintImage {
+        rect,
+        uv,
+        radius: tokens.radius.md,
+        tint: Color::WHITE,
+        opacity: opacity * ctx.opacity,
+        texture,
+    });
+}
+
 /// 标题文本。
 pub fn title(ctx: &mut UiCtx, text: &str, x: f32, top: f32, max_width: Option<f32>) -> f32 {
     let tokens = *ctx.tokens;

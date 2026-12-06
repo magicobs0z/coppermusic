@@ -7,6 +7,7 @@
 use crate::catalog::{
     self, Board, Commands, HomeItem, HomeSection, PageState, ProvidersState, Query, TrackItem,
 };
+use crate::images::CoverCache;
 use crate::page_search::play_values;
 use crate::pages::{self, Nav};
 use copper_mod_core::{ModCore, RequestOptions};
@@ -146,6 +147,7 @@ pub fn draw(
     commands: &mut Commands,
     nav: &mut Nav,
     current_track: &str,
+    covers: &mut CoverCache,
 ) {
     let tokens = *ctx.tokens;
     if rect.w <= 0.0 || rect.h <= 0.0 {
@@ -201,7 +203,17 @@ pub fn draw(
         return;
     }
     match state.tab {
-        0 => draw_home(ctx, body, core, state, providers, commands, nav, current_track),
+        0 => draw_home(
+            ctx,
+            body,
+            core,
+            state,
+            providers,
+            commands,
+            nav,
+            current_track,
+            covers,
+        ),
         _ => draw_charts(ctx, body, core, state, providers, commands, nav, current_track),
     }
 }
@@ -217,6 +229,7 @@ fn draw_home(
     commands: &mut Commands,
     nav: &mut Nav,
     current_track: &str,
+    covers: &mut CoverCache,
 ) {
     let tokens = *ctx.tokens;
     let Some(sections) = state.home.value() else {
@@ -341,7 +354,7 @@ fn draw_home(
                         CARD_H,
                     );
                     let id = ID_HOME.child(10_000 + (*start + offset) as u64);
-                    if pages::playlist_card(ctx, id, card, playlist) {
+                    if pages::playlist_card(ctx, id, card, playlist, covers) {
                         nav.playlist = Some((
                             Some(provider.clone()),
                             playlist.id.clone(),

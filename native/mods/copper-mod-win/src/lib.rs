@@ -17,6 +17,8 @@ mod diag;
 #[cfg(windows)]
 mod hooks;
 #[cfg(windows)]
+mod images;
+#[cfg(windows)]
 mod infra_demo;
 #[cfg(windows)]
 mod input;
@@ -243,6 +245,13 @@ pub fn infra_demo_list(width: f32, height: f32) -> copper_mod_render::DrawList {
 #[doc(hidden)]
 pub fn demo_input_start() {
     input::start();
+}
+
+/// 独立验证程序用：启动封面拉取线程（`COPPER_DEMO_COVER` 自检封面流时用）。
+#[cfg(windows)]
+#[doc(hidden)]
+pub fn demo_cover_stream_start() {
+    images::start();
 }
 
 /// 独立验证程序的渲染入口，复用游戏内模组的 D3D11 玻璃管线。

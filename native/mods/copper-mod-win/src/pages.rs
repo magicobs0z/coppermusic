@@ -4,8 +4,10 @@
 //! 页面壳与大型卡片用阴影 + 描边，页面内部的分组只用微色阶。
 
 use crate::catalog::{CatalogPlaylist, TrackItem};
-use crate::overlay_data::format_time;
-use copper_mod_render::components::{UiCtx, WidgetId};
+use crate::images::{CoverCache, TEXTURE_ATLAS};
+use crate::overlay_data::{current_line, format_time, Lyrics};
+use copper_mod_render::anim::SpringPreset;
+use copper_mod_render::components::{display, UiCtx, WidgetId};
 use copper_mod_render::i18n;
 use copper_mod_render::icons::Icon;
 use copper_mod_render::Rect;
@@ -299,8 +301,35 @@ pub fn track_row(
     hit
 }
 
-/// 歌单卡片：左侧封面占位 + 右侧名称与曲目数。点击返回 `true`。
-pub fn playlist_card(ctx: &mut UiCtx, id: WidgetId, rect: Rect, item: &CatalogPlaylist) -> bool {
+/// 一张封面：命中缓存时画图集里的那一格，否则画占位图标。
+///
+/// `url` 为空或还在拉取时都是占位；图集贴图由 `images` 模块维护。
+pub fn cover_image(
+    ctx: &mut UiCtx,
+    rect: Rect,
+    url: &str,
+    covers: &mut CoverCache,
+    icon: Icon,
+) {
+    let tokens = *ctx.tokens;
+    if rect.w <= 0.0 || rect.h <= 0.0 {
+        return;
+    }
+    ctx.fill(rect, tokens.radius.md, tokens.surface_3);
+    match covers.request(url) {
+        Some(uv) => display::cover_uv(ctx, rect, TEXTURE_ATLAS, uv, 1.0),
+        None => ctx.icon(icon, rect.inset(rect.h * 0.3), tokens.text_disabled),
+    }
+}
+
+/// 歌单卡片：左侧封面 + 右侧名称与曲目数。点击返回 `true`。
+pub fn playlist_card(
+    ctx: &mut UiCtx,
+    id: WidgetId,
+    rect: Rect,
+    item: &CatalogPlaylist,
+    covers: &mut CoverCache,
+) -> bool {
     let tokens = *ctx.tokens;
     let state = ctx.interact(id, rect);
     ctx.fill(
@@ -319,12 +348,7 @@ pub fn playlist_card(ctx: &mut UiCtx, id: WidgetId, rect: Rect, item: &CatalogPl
         cover_size,
         cover_size,
     );
-    ctx.fill(cover, tokens.radius.sm, tokens.surface_3);
-    ctx.icon(
-        Icon::ListMusic,
-        cover.inset(cover_size * 0.3),
-        tokens.text_disabled,
-    );
+    cover_image(ctx, cover, &item.cover_url, covers, Icon::ListMusic);
     let text_x = cover.right() + tokens.space.s2;
     let text_w = (rect.right() - tokens.space.s2 - text_x).max(0.0);
     let name_rect = Rect::new(text_x, rect.y + tokens.space.s2, text_w, tokens.font.md + tokens.space.s1);
@@ -339,6 +363,107 @@ pub fn playlist_card(ctx: &mut UiCtx, id: WidgetId, rect: Rect, item: &CatalogPl
     let count_rect = Rect::new(text_x, name_rect.bottom(), text_w, tokens.font.xs + tokens.space.s1);
     ctx.text_left(&count, count_rect, tokens.font.xs, tokens.text_disabled, None);
     state.clicked
+}
+
+/// 滚动歌词：当前行高亮并自动居中；带翻译的行在下方多画一行小字。
+///
+/// 行高不固定（有没有翻译差一行），所以先算出每行的顶部偏移，再只画可视区里的行。
+pub fn draw_lyrics(
+    ctx: &mut UiCtx,
+    rect: Rect,
+    id: WidgetId,
+    lyrics: &Lyrics,
+    position_ms: u64,
+) {
+    let tokens = *ctx.tokens;
+    if rect.w <= 0.0 || rect.h <= 0.0 {
+        return;
+    }
+    if lyrics.lines.is_empty() {
+        let title_h = tokens.font.md + tokens.space.s2;
+        let hint_h = tokens.font.xs + tokens.space.s2;
+        let top = rect.y + (rect.h - title_h - hint_h) * 0.5;
+        ctx.text_centered(
+            i18n::t("lyricsEmpty"),
+            Rect::new(rect.x, top, rect.w, title_h),
+            tokens.font.md,
+            tokens.text_secondary,
+        );
+        ctx.text_centered(
+            i18n::t("lyricsEmptyHint"),
+            Rect::new(rect.x, top + title_h, rect.w, hint_h),
+            tokens.font.xs,
+            tokens.text_disabled,
+        );
+        return;
+    }
+
+    let main_h = tokens.font.lg + tokens.space.s3;
+    let sub_h = tokens.font.sm + tokens.space.s1;
+    // 每行的顶部偏移（最后一项是总高度）。
+    let count = lyrics.lines.len();
+    let mut tops: Vec<f32> = Vec::with_capacity(count + 1);
+    let mut y = 0.0;
+    for index in 0..count {
+        tops.push(y);
+        let translated = lyrics
+            .translations
+            .get(index)
+            .map(|text| !text.is_empty())
+            .unwrap_or(false);
+        y += main_h + if translated { sub_h } else { 0.0 };
+    }
+    tops.push(y);
+    let total = y;
+
+    let current = current_line(lyrics, position_ms).min(count - 1);
+    let row_h = tops[current + 1] - tops[current];
+    let target = (tops[current] + row_h * 0.5 - rect.h * 0.5).clamp(0.0, (total - rect.h).max(0.0));
+    let offset = ctx.anim.appear(id.anim(1), target, target, SpringPreset::GENTLE);
+
+    // 裁剪通道：行可以画到内容区外，由后端 scissor 裁掉。
+    ctx.clip_push(rect);
+    for index in 0..count {
+        let top = rect.y + tops[index] - offset;
+        let height = tops[index + 1] - tops[index];
+        if top + height < rect.y {
+            continue;
+        }
+        if top > rect.bottom() {
+            break;
+        }
+        let active = index == current;
+        let (size, color) = if active {
+            (tokens.font.lg, tokens.text)
+        } else {
+            (tokens.font.md, tokens.text_secondary)
+        };
+        ctx.text_left(
+            &lyrics.lines[index],
+            Rect::new(rect.x, top, rect.w, main_h),
+            size,
+            color,
+            Some(rect.w),
+        );
+        if let Some(translation) = lyrics
+            .translations
+            .get(index)
+            .filter(|text| !text.is_empty())
+        {
+            ctx.text_left(
+                translation,
+                Rect::new(rect.x, top + main_h, rect.w, sub_h),
+                tokens.font.sm,
+                if active {
+                    tokens.text_secondary
+                } else {
+                    tokens.text_disabled
+                },
+                Some(rect.w),
+            );
+        }
+    }
+    ctx.clip_pop();
 }
 
 /// 关键词胶囊：流式换行，返回被点到的下标。`selected` 用来高亮当前项。

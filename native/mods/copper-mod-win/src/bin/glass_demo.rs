@@ -147,6 +147,10 @@ fn main() -> Result<()> {
         if demo_infra {
             CopperPlayerMod::demo_input_start();
         }
+        // 封面流自检：COPPER_DEMO_COVER 给了封面地址时启动拉取线程。
+        if std::env::var("COPPER_DEMO_COVER").is_ok() {
+            CopperPlayerMod::demo_cover_stream_start();
+        }
         let mut message = MSG::default();
         // 截图自检用：COPPER_DEMO_DUMP 指定 BMP 路径，把后备缓冲读回磁盘
         // （无显示器的会话里屏幕抓取拿不到 D3D 内容，读回是唯一可靠的自检方式）。
