@@ -7,6 +7,8 @@
 #[cfg(windows)]
 mod bootstrap;
 #[cfg(windows)]
+mod catalog;
+#[cfg(windows)]
 mod d3d11;
 #[cfg(windows)]
 mod d3d12;
@@ -25,9 +27,17 @@ mod overlay;
 #[cfg(windows)]
 mod overlay_data;
 #[cfg(windows)]
+mod page_detail;
+#[cfg(windows)]
+mod page_search;
+#[cfg(windows)]
+mod pages;
+#[cfg(windows)]
 mod player_bar;
 #[cfg(windows)]
 mod popovers;
+#[cfg(windows)]
+mod sidebar;
 #[cfg(windows)]
 mod text_dwrite;
 #[cfg(windows)]
@@ -168,7 +178,7 @@ pub fn glass_demo_list(width: f32, height: f32) -> copper_mod_render::DrawList {
     overlay::build(None, width, height)
 }
 
-/// 独立验证程序用：强制指定导航项、「调整位置」模式与弹层，便于逐页截图自检。
+/// 独立验证程序用：强制指定导航项、「调整位置」模式、弹层与详情页，便于逐页截图自检。
 #[cfg(windows)]
 #[doc(hidden)]
 pub fn glass_demo_list_at(
@@ -177,13 +187,21 @@ pub fn glass_demo_list_at(
     page: usize,
     adjust: bool,
     popover: Option<&str>,
+    detail: Option<&str>,
 ) -> copper_mod_render::DrawList {
+    use overlay::DemoPage;
     use overlay_data::Popover;
     let popover = popover.and_then(|name| match name {
         "queue" => Some(Popover::Queue),
         "add" => Some(Popover::AddToPlaylist),
         "quality" => Some(Popover::Quality),
         "device" => Some(Popover::Device),
+        _ => None,
+    });
+    let detail = detail.and_then(|name| match name {
+        "search" => Some(DemoPage::Search),
+        "playlist" => Some(DemoPage::Playlist),
+        "artist" => Some(DemoPage::Artist),
         _ => None,
     });
     overlay::build_at(
@@ -194,6 +212,7 @@ pub fn glass_demo_list_at(
             page,
             adjust,
             popover,
+            detail,
         },
     )
 }

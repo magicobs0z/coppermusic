@@ -318,14 +318,14 @@ pub struct Feedback {
 }
 
 impl Feedback {
-    fn success(text: impl Into<String>) -> Self {
+    pub(crate) fn success(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),
             kind: ToastKind::Success,
         }
     }
 
-    fn error(detail: Option<&str>) -> Self {
+    pub(crate) fn error(detail: Option<&str>) -> Self {
         let base = i18n::t("operationFailed");
         let text = match detail.map(str::trim).filter(|value| !value.is_empty()) {
             Some(detail) => format!("{base}：{detail}"),
@@ -363,6 +363,8 @@ pub struct RpcView {
     track_id: String,
     /// 完整 Track JSON（`playback.state`），收藏与加歌都要用它。
     track: Option<Value>,
+    /// 「加入歌单」的目标曲目；为空时用当前曲目。
+    add_target: Option<Value>,
     /// 当前曲目的 `playback.state` 是否已经报过错：同一条错误只提示一次。
     track_failed: bool,
     /// 喜欢状态；`None` 表示未知（加载中或失败）。
@@ -594,13 +596,18 @@ impl RpcView {
         );
     }
 
-    /// 把当前曲目加入本地歌单。
+    /// 指定「加入歌单」的目标曲目（列表行发起时用）；`None` 表示用当前曲目。
+    pub fn set_add_target(&mut self, track: Option<Value>) {
+        self.add_target = track;
+    }
+
+    /// 把当前曲目（或列表里指定的曲目）加入本地歌单。
     pub fn add_to_playlist(&mut self, core: Option<&ModCore>, playlist_id: &str, name: &str) {
         let Some(core) = core.filter(|core| core.has_rpc()) else {
             self.push(Feedback::error(Some(i18n::t("backendUnavailable"))));
             return;
         };
-        let Some(track) = self.track.clone() else {
+        let Some(track) = self.add_target.take().or_else(|| self.track.clone()) else {
             self.push(Feedback::error(None));
             return;
         };

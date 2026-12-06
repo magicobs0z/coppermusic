@@ -138,6 +138,8 @@ fn main() -> Result<()> {
             .map(|value| value == "1")
             .unwrap_or(false);
         let demo_popover = std::env::var("COPPER_DEMO_POPOVER").ok();
+        // 详情页自检：COPPER_DEMO_PAGE 指定要强制打开的页面（search / playlist / artist）。
+        let demo_page = std::env::var("COPPER_DEMO_PAGE").ok();
         // 基础设施自检页：文本输入、裁剪、虚拟列表、Toast。
         let demo_infra = std::env::var("COPPER_DEMO_INFRA")
             .map(|value| value == "1")
@@ -181,6 +183,7 @@ fn main() -> Result<()> {
                         demo_tab,
                         demo_adjust,
                         demo_popover.as_deref(),
+                        demo_page.as_deref(),
                     )
                 };
                 CopperPlayerMod::render_draw_list(&swapchain, &glass, true);

@@ -11,14 +11,20 @@
 //! `ui-layout.json`。
 //!
 //! 所有播放控制都在底部常驻播放栏；队列、加入歌单、音质、输出设备是弹层。
-//! 渲染线程只读状态：播放数据来自共享内存快照，其余来自异步 RPC 缓存。
+//! 渲染线程只读状态：播放数据来自共享内存快照，目录 / 资料库来自异步 RPC 缓存，
+//! 两条链路都不阻塞、不做网络 IO。
 
+use crate::catalog::Commands;
 use crate::now_playing;
 use crate::overlay_data::{
     feedback_toast, sync_lyrics, Data, Intent, Lyrics, Popover, QueueView, RpcView,
 };
+use crate::page_detail::{ArtistState, PlaylistState};
+use crate::page_search::{self, SearchState};
+use crate::pages::{self, Nav, Page};
 use crate::player_bar::{self, BarAnchors, PlayBar};
 use crate::popovers::{self, Popovers};
+use crate::sidebar::{self, Sidebar};
 use copper_mod_core::ModCore;
 use copper_mod_render::anchor::{Anchor, DragState, Horizontal, Vertical};
 use copper_mod_render::anim::{Animator, SpringPreset};
@@ -40,17 +46,9 @@ const SHELL_RATIO: f32 = 0.9;
 const RAIL_WIDTH: f32 = 176.0;
 const SPECTRUM_BARS: usize = 24;
 const LAYOUT_FILE: &str = "ui-layout.json";
+/// 侧栏里「调整位置」是最后一项。
+const NAV_ADJUST: usize = 1;
 
-/// 侧栏导航项；最后一项是位置调整入口。文案走 i18n 表。
-fn tabs() -> [(Icon, &'static str); 2] {
-    [
-        (Icon::Disc3, i18n::t("tabPlaying")),
-        (Icon::Move, i18n::t("adjustPosition")),
-    ]
-}
-const TAB_ADJUST: usize = 1;
-
-const ID_TABS: WidgetId = WidgetId::new(1);
 const ID_SHELL: WidgetId = WidgetId::new(2);
 const ID_MAIN_PAGE: WidgetId = WidgetId::new(3);
 const ID_TOAST: WidgetId = WidgetId::new(4);
@@ -108,6 +106,14 @@ fn default_widgets() -> [Widget; 4] {
     ]
 }
 
+/// 独立验证程序要强制呈现的详情页。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DemoPage {
+    Search,
+    Playlist,
+    Artist,
+}
+
 /// 独立验证程序要强制呈现的场景。
 #[derive(Debug, Clone, Copy, Default)]
 pub struct DemoScene {
@@ -117,6 +123,35 @@ pub struct DemoScene {
     pub adjust: bool,
     /// 强制打开的弹层。
     pub popover: Option<Popover>,
+    /// 强制打开的详情页。
+    pub detail: Option<DemoPage>,
+}
+
+/// 页面状态：当前页面、返回栈、各页面的跨帧状态与写命令队列。
+struct Pages {
+    page: Page,
+    back: Vec<Page>,
+    search: SearchState,
+    playlist: PlaylistState,
+    artist: ArtistState,
+    sidebar: Sidebar,
+    commands: Commands,
+    nav: Nav,
+}
+
+impl Default for Pages {
+    fn default() -> Self {
+        Self {
+            page: Page::NowPlaying,
+            back: Vec::new(),
+            search: SearchState::default(),
+            playlist: PlaylistState::default(),
+            artist: ArtistState::default(),
+            sidebar: Sidebar::default(),
+            commands: Commands::default(),
+            nav: Nav::default(),
+        }
+    }
 }
 
 /// 覆盖层跨帧状态。
@@ -127,7 +162,8 @@ struct Overlay {
     input: InputState,
     mode: Mode,
     /// 侧栏当前导航项。
-    page: usize,
+    nav: usize,
+    pages: Pages,
     widgets: [Widget; 4],
     lyrics: Lyrics,
     rpc: RpcView,
@@ -163,7 +199,8 @@ fn state() -> &'static Mutex<Overlay> {
             anim: Animator::new(),
             input: InputState::new(),
             mode: Mode::Main,
-            page: 0,
+            nav: 0,
+            pages: Pages::default(),
             widgets,
             lyrics: Lyrics::default(),
             rpc: RpcView::default(),
@@ -187,7 +224,7 @@ pub fn build(core: Option<&ModCore>, width: f32, height: f32) -> DrawList {
     build_with(core, width, height, None)
 }
 
-/// 独立验证程序用：强制指定导航项、模式与弹层，便于逐页截图自检。
+/// 独立验证程序用：强制指定导航项、模式、弹层与详情页，便于逐页截图自检。
 pub fn build_at(
     core: Option<&ModCore>,
     width: f32,
@@ -237,10 +274,48 @@ fn build_with(
         overlay.toast = Some(feedback_toast(feedback, time));
     }
 
+    // 页面数据：每帧请求 + 读缓存，都不阻塞。
+    overlay.pages.commands.settle(core);
+    if let Some(feedback) = overlay.pages.commands.take_feedback() {
+        overlay.toast = Some(feedback_toast(feedback, time));
+    }
+    page_search::update(&mut overlay.pages.search, core, dt);
+    overlay.pages.playlist.update(core);
+    overlay.pages.artist.update(core);
+    // 侧栏常驻「我的歌单」：命中缓存时不会重复请求。
+    overlay.rpc.request_playlists(core);
+
     if let Some(scene) = forced {
-        overlay.page = scene.page.min(tabs().len() - 1);
+        overlay.nav = scene.page.min(sidebar::nav_items().len() - 1);
         overlay.mode = if scene.adjust { Mode::Adjust } else { Mode::Main };
         overlay.popover = if scene.adjust { None } else { scene.popover };
+        if let Some(detail) = scene.detail {
+            overlay.mode = Mode::Main;
+            overlay.pages.back.clear();
+            match detail {
+                DemoPage::Search => {
+                    overlay.pages.page = Page::Search;
+                    overlay.pages.search.submit("夜航");
+                }
+                DemoPage::Playlist => {
+                    overlay.pages.page = Page::Playlist;
+                    overlay.pages.playlist.open(
+                        Some("wy".to_owned()),
+                        "demo:playlist:0".to_owned(),
+                        "夜航精选".to_owned(),
+                        12,
+                    );
+                }
+                DemoPage::Artist => {
+                    overlay.pages.page = Page::Artist;
+                    overlay.pages.artist.open(
+                        "wy".to_owned(),
+                        "1".to_owned(),
+                        "铜傀儡乐队".to_owned(),
+                    );
+                }
+            }
+        }
     }
 
     // 点击弹层外部（且不在触发按钮上）关闭弹层：用上一帧的矩形判断。
@@ -285,31 +360,33 @@ fn build_with(
     }
 
     // 弹层需要的数据在画之前请求：命中缓存不会重复发。
-    match overlay.popover {
-        Some(Popover::AddToPlaylist) => overlay.rpc.request_playlists(core),
-        Some(Popover::Device) => overlay.rpc.request_devices(core),
-        _ => {}
+    if overlay.popover == Some(Popover::Device) {
+        overlay.rpc.request_devices(core);
     }
 
     let mut next_mode = mode;
     let mut next_popover = overlay.popover;
     let mut popover_rect = Rect::new(0.0, 0.0, 0.0, 0.0);
     let mut popover_anchor = Rect::new(0.0, 0.0, 0.0, 0.0);
+    let active_popover = overlay.popover;
     {
-        let anim = &mut overlay.anim;
-        let input = &mut overlay.input;
-        let widgets = &overlay.widgets;
-        let lyrics = &overlay.lyrics;
-        let rpc = &overlay.rpc;
-        let queue = &overlay.queue;
-        let bar = &mut overlay.bar;
-        let popovers = &mut overlay.popovers;
-        let intent = &mut overlay.intent;
-        let toast = &mut overlay.toast;
-        let light = &overlay.light;
-        let dark = &overlay.dark;
-        let page = &mut overlay.page;
-        let active_popover = overlay.popover;
+        let Overlay {
+            anim,
+            input,
+            widgets,
+            lyrics,
+            rpc,
+            queue,
+            bar,
+            popovers,
+            intent,
+            toast,
+            light,
+            dark,
+            nav,
+            pages,
+            ..
+        } = &mut *overlay;
         crate::text_host::with_renderer(|text| {
             let mut ctx = UiCtx {
                 tokens: dark,
@@ -353,16 +430,20 @@ fn build_with(
                 light,
                 dark,
                 mode,
-                page,
+                core,
                 &data,
                 lyrics,
                 rpc,
+                queue,
                 bar,
+                popovers,
                 intent,
+                nav,
+                pages,
                 active_popover,
             );
             if changed {
-                next_mode = if *page == TAB_ADJUST {
+                next_mode = if *nav == NAV_ADJUST {
                     Mode::Adjust
                 } else {
                     Mode::Main
@@ -413,6 +494,8 @@ fn build_with(
             }
         });
     }
+    // 侧栏的搜索框与歌单列表也会提出导航请求：与页面请求一起落地。
+    apply_nav(&mut overlay.pages, &mut overlay.rpc, &mut next_popover);
     overlay.mode = next_mode;
     overlay.popover = next_popover;
     overlay.popover_rect = popover_rect;
@@ -456,10 +539,34 @@ fn build_with(
     list
 }
 
-/// 标签栏高度：标签数 × 控件高度 + 间距。
-fn rail_height(tokens: &ThemeTokens) -> f32 {
-    let count = tabs().len() as f32;
-    count * tokens.control.h + (count - 1.0) * tokens.space.s2
+/// 落地一帧里提出的导航请求。
+fn apply_nav(pages: &mut Pages, rpc: &mut RpcView, popover: &mut Option<Popover>) {
+    let nav = std::mem::take(&mut pages.nav);
+    if let Some(page) = nav.page {
+        pages.page = page;
+        pages.back.clear();
+    }
+    if nav.back {
+        pages.page = pages.back.pop().unwrap_or(Page::NowPlaying);
+    }
+    if let Some((provider, id, name, count)) = nav.playlist {
+        if pages.page != Page::Playlist {
+            pages.back.push(pages.page);
+        }
+        pages.playlist.open(provider, id, name, count);
+        pages.page = Page::Playlist;
+    }
+    if let Some((provider, id, name)) = nav.artist {
+        if pages.page != Page::Artist {
+            pages.back.push(pages.page);
+        }
+        pages.artist.open(provider, id, name);
+        pages.page = Page::Artist;
+    }
+    if let Some(track) = nav.add_track {
+        rpc.set_add_target(Some(track));
+        *popover = Some(Popover::AddToPlaylist);
+    }
 }
 
 /// 页面壳目标矩形：主页面模式占视口九成并居中，调整模式收成顶部的紧凑条。
@@ -480,7 +587,7 @@ fn shell_target(viewport: Rect, mode: Mode, tokens: &ThemeTokens) -> Rect {
             let h = tokens.space.s4 * 2.0
                 + tokens.control.h_sm
                 + tokens.space.s3
-                + rail_height(tokens);
+                + sidebar::nav_height(tokens);
             Rect::new(viewport.x + (viewport.w - w) * 0.5, viewport.y + MARGIN, w, h)
         }
     }
@@ -508,12 +615,16 @@ fn draw_shell<'a>(
     light: &'a ThemeTokens,
     dark: &'a ThemeTokens,
     mode: Mode,
-    page: &mut usize,
+    core: Option<&ModCore>,
     data: &Data,
     lyrics: &Lyrics,
     rpc: &RpcView,
+    queue: &QueueView,
     bar: &mut PlayBar,
+    popovers: &mut Popovers,
     intent: &mut Intent,
+    nav: &mut usize,
+    pages: &mut Pages,
     active_popover: Option<Popover>,
 ) -> (bool, BarAnchors) {
     ctx.set_tokens(light);
@@ -530,6 +641,7 @@ fn draw_shell<'a>(
     // 整个壳都吃掉点击，避免点面板时游戏也收到点击；子控件后登记，优先级更高。
     ctx.input.add_region(ID_SHELL, rect);
     let outer = tokens.glass_window;
+    let _ = (queue, popovers);
     shell::glass(ctx, rect, outer, 0.96, |ctx, content| {
         let tokens = *ctx.tokens;
         let top = Rect::new(content.x, content.y, content.w, tokens.control.h_sm);
@@ -541,25 +653,30 @@ fn draw_shell<'a>(
                 content.x,
                 top.bottom() + tokens.space.s3,
                 RAIL_WIDTH.min(content.w),
-                rail_height(&tokens),
+                sidebar::nav_height(&tokens),
             );
-            changed = controls::tab_rail(ctx, ID_TABS, rail, &tabs(), page);
+            let mut selected = *nav;
+            if controls::tab_rail(ctx, WidgetId::new(700), rail, &sidebar::nav_items(), &mut selected)
+            {
+                *nav = selected;
+                changed = true;
+            }
             return;
         }
 
         ctx.set_tokens(dark);
         ctx.set_opacity(main_alpha);
         let bar_h = player_bar::bar_height(ctx.tokens);
-        let sidebar = Rect::new(
+        let sidebar_rect = Rect::new(
             content.x,
             top.bottom() + tokens.space.s3,
             RAIL_WIDTH.min(content.w),
             (content.bottom() - top.bottom() - tokens.space.s3).max(0.0),
         );
-        let main_x = sidebar.right() + tokens.space.s3;
+        let main_x = sidebar_rect.right() + tokens.space.s3;
         let main_w = (content.right() - main_x).max(0.0);
-        let main_h = (sidebar.h - bar_h - tokens.space.s3).max(0.0);
-        let page_rect = Rect::new(main_x, sidebar.y, main_w, main_h);
+        let main_h = (sidebar_rect.h - bar_h - tokens.space.s3).max(0.0);
+        let page_rect = Rect::new(main_x, sidebar_rect.y, main_w, main_h);
         let bar_rect = Rect::new(
             main_x,
             page_rect.bottom() + tokens.space.s3,
@@ -568,14 +685,44 @@ fn draw_shell<'a>(
         );
 
         let style = ctx.tokens.glass_sidebar;
-        if sidebar.w > 0.0 && sidebar.h > 0.0 {
-            shell::glass_inset(ctx, sidebar, style, 1.0, |ctx, inner| {
-                changed = controls::tab_rail(ctx, ID_TABS, inner, &tabs(), page);
+        if sidebar_rect.w > 0.0 && sidebar_rect.h > 0.0 {
+            shell::glass_inset(ctx, sidebar_rect, style, 1.0, |ctx, inner| {
+                let hit = sidebar::draw(
+                    ctx,
+                    inner,
+                    &mut pages.sidebar,
+                    &mut pages.search,
+                    nav,
+                    rpc.playlists(),
+                    rpc.playlists_ready(),
+                    rpc.playlists_error(),
+                );
+                if let Some(index) = hit.nav {
+                    changed = true;
+                    pages.nav.page = Some(nav_page(index));
+                }
+                if let Some((id, name, count)) = hit.playlist {
+                    pages.nav.playlist = Some((None, id, name, count));
+                }
+                if hit.search_active {
+                    pages.nav.page = Some(Page::Search);
+                }
+                if let Some(text) = hit.submitted.as_deref() {
+                    pages.search.submit(text);
+                }
+                if let Some(text) = hit.copy.as_deref() {
+                    crate::input::set_clipboard_text(text);
+                }
+                if hit.paste {
+                    if let Some(text) = crate::input::clipboard_text() {
+                        pages.search.input.insert(&text);
+                    }
+                }
             });
         }
         if page_rect.w > 0.0 && page_rect.h > 0.0 {
             shell::glass_inset(ctx, page_rect, style, 1.0, |ctx, inner| {
-                now_playing::draw(ctx, inner, data, lyrics);
+                draw_page(ctx, inner, core, data, lyrics, rpc, intent, pages);
             });
         }
         if bar_rect.w > 0.0 && bar_rect.h > 0.0 {
@@ -587,6 +734,61 @@ fn draw_shell<'a>(
         ctx.set_tokens(light);
     });
     (changed, anchors)
+}
+
+/// 侧栏导航项对应的页面；最后一项是「调整位置」（只切模式，不换页面）。
+fn nav_page(index: usize) -> Page {
+    match index {
+        0 => Page::NowPlaying,
+        _ => Page::NowPlaying,
+    }
+}
+
+/// 内容区：按当前页面分派。
+#[allow(clippy::too_many_arguments)]
+fn draw_page(
+    ctx: &mut UiCtx,
+    rect: Rect,
+    core: Option<&ModCore>,
+    data: &Data,
+    lyrics: &Lyrics,
+    rpc: &RpcView,
+    intent: &mut Intent,
+    pages: &mut Pages,
+) {
+    match pages.page {
+        Page::NowPlaying => now_playing::draw(ctx, rect, data, lyrics),
+        Page::Search => page_search::draw(
+            ctx,
+            rect,
+            core,
+            &mut pages.search,
+            rpc,
+            &mut pages.commands,
+            &mut pages.nav,
+            &data.track_id,
+        ),
+        Page::Playlist => pages.playlist.draw(
+            ctx,
+            rect,
+            core,
+            &mut pages.commands,
+            &mut pages.nav,
+            intent,
+            data,
+        ),
+        Page::Artist => pages.artist.draw(
+            ctx,
+            rect,
+            core,
+            &mut pages.commands,
+            &mut pages.nav,
+            data,
+        ),
+        Page::Discover | Page::Library | Page::Settings | Page::Login => {
+            pages::message(ctx, rect, i18n::t("comingSoon"), None)
+        }
+    }
 }
 
 /// 顶部紧凑条：应用图标 + 名称 + 右侧状态文字。不加卡片，占用面积保持最小。
