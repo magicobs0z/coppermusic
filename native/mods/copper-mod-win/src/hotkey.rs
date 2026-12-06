@@ -106,6 +106,12 @@ fn is_modifier(vk: u32) -> bool {
     )
 }
 
+/// 这个虚拟键会不会打出字符：会的话，输入框持有焦点时不能拿它当快捷键，
+/// 否则那个字符就再也打不出来了（功能键不受影响）。
+pub fn blocks_text(vk: u32) -> bool {
+    matches!(vk, 0x30..=0x39 | 0x41..=0x5A | 0x60..=0x6F | 0xBA..=0xC0 | 0xDB..=0xDE)
+}
+
 /// 主界面是否打开。
 pub fn main_open() -> bool {
     MAIN_OPEN.load(Ordering::Acquire)
@@ -211,10 +217,42 @@ fn save(vk: u32, mods: u32) {
 mod tests {
     use super::*;
 
+    /// 快捷键状态是全局的：切换与录入流程放在同一个用例里串行跑，结束还原默认。
     #[test]
-    fn default_hotkey_is_f7_without_modifiers() {
-        assert_eq!(current(), (0, 0x76));
+    fn toggle_and_record_flow() {
+        assert_eq!(current(), (0, DEFAULT_VK));
         assert_eq!(label(), "F7");
+
+        // 命中快捷键：切换主界面并吃掉这一下。
+        assert!(handle_key_down(DEFAULT_VK, 0));
+        assert!(!main_open());
+        assert!(handle_key_down(DEFAULT_VK, 0));
+        assert!(main_open());
+
+        // 不匹配（换键或多了修饰键）：放行给游戏。
+        assert!(!handle_key_down(0x4D, 0));
+        assert!(!handle_key_down(DEFAULT_VK, MOD_CTRL));
+
+        // 录入：Esc 取消，保留原键。
+        begin_record();
+        assert!(is_recording());
+        assert!(handle_key_down(0x1B, 0));
+        assert!(!is_recording());
+        assert_eq!(current(), (0, DEFAULT_VK));
+
+        // 录入：纯修饰键继续等，真正的按键才生效。
+        begin_record();
+        assert!(!handle_key_down(0x11, MOD_CTRL));
+        assert!(is_recording());
+        assert!(handle_key_down(0x4D, MOD_CTRL | MOD_SHIFT));
+        assert!(!is_recording());
+        assert_eq!(current(), (MOD_CTRL | MOD_SHIFT, 0x4D));
+        assert_eq!(label(), "Ctrl + Shift + M");
+        assert!(handle_key_down(0x4D, MOD_CTRL | MOD_SHIFT));
+        assert!(!main_open());
+        set_main_open(true);
+
+        PACKED.store(pack(0, DEFAULT_VK), Ordering::Release);
     }
 
     #[test]
@@ -236,6 +274,21 @@ mod tests {
 
     #[test]
     fn pack_round_trips() {
-        assert_eq!(unpack(pack(MOD_CTRL | MOD_SHIFT, 0x4D)), (MOD_CTRL | MOD_SHIFT, 0x4D));
+        assert_eq!(
+            unpack(pack(MOD_CTRL | MOD_SHIFT, 0x4D)),
+            (MOD_CTRL | MOD_SHIFT, 0x4D)
+        );
+    }
+
+    #[test]
+    fn character_keys_block_typing() {
+        // 字母、数字、小键盘与标点会打出字符：输入框有焦点时不能当快捷键。
+        for vk in [0x41, 0x31, 0x60, 0xBA, 0xDE] {
+            assert!(blocks_text(vk), "{vk:#x} 应让位给输入框");
+        }
+        // 功能键与方向键不产出字符：随时可以触发。
+        for vk in [0x76, 0x70, 0x25, 0x20] {
+            assert!(!blocks_text(vk), "{vk:#x} 不应让位");
+        }
     }
 }

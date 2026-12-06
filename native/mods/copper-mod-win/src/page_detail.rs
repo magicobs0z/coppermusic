@@ -463,7 +463,7 @@ impl PlaylistState {
                     &description,
                     description_rect,
                     tokens.font.sm,
-                    tokens.text_disabled,
+                    tokens.text_secondary,
                     None,
                 );
                 top = description_rect.bottom();
@@ -779,18 +779,25 @@ impl ArtistState {
         let play_w = ctx.text.measure(play_label, tokens.font.md).width + tokens.space.s5;
         let play = Rect::new(rect.right() - play_w, rect.y, play_w, button);
         // 标题行：返回 + 头像 + 名称。
-        let avatar_rect = Rect::new(back.right() + tokens.space.s2, rect.y, button, button);
+        let avatar_side = tokens.control.h_lg;
+        let avatar_rect = Rect::new(
+            back.right() + tokens.space.s2,
+            rect.y,
+            avatar_side,
+            avatar_side,
+        );
         let avatar_url = self
             .detail
             .value()
             .map(|detail| detail.artist.avatar_url.clone())
             .unwrap_or_default();
         pages::cover_image(ctx, avatar_rect, &avatar_url, covers, Icon::User);
+        let title_w = (play.x - tokens.space.s3 - avatar_rect.right() - tokens.space.s3).max(0.0);
         let title_rect = Rect::new(
-            avatar_rect.right() + tokens.space.s2,
+            avatar_rect.right() + tokens.space.s3,
             rect.y,
-            (play.x - tokens.space.s3 - avatar_rect.right() - tokens.space.s2).max(0.0),
-            button,
+            title_w,
+            tokens.font.xl + tokens.space.s1,
         );
         let name = self
             .detail
@@ -798,19 +805,19 @@ impl ArtistState {
             .map(|detail| detail.artist.name.clone())
             .filter(|name| !name.is_empty())
             .unwrap_or_else(|| self.name.clone());
-        pages::section_title(ctx, title_rect, &name, "");
+        ctx.text_left(&name, title_rect, tokens.font.xl, tokens.text, Some(title_w));
 
-        let mut top = rect.y + button + tokens.space.s2;
+        let mut top = avatar_rect.bottom() + tokens.space.s3;
         let bio = self
             .detail
             .value()
             .map(|detail| detail.artist.bio.clone())
             .unwrap_or_default();
         if !bio.is_empty() {
-            let text = pages::ellipsize(ctx, &bio, tokens.font.xs, rect.w);
-            let bio_rect = Rect::new(rect.x, top, rect.w, tokens.font.xs + tokens.space.s2);
-            ctx.text_left(&text, bio_rect, tokens.font.xs, tokens.text_disabled, None);
-            top = bio_rect.bottom();
+            let text = pages::ellipsize(ctx, &bio, tokens.font.sm, rect.w);
+            let bio_rect = Rect::new(rect.x, top, rect.w, tokens.font.sm + tokens.space.s2);
+            ctx.text_left(&text, bio_rect, tokens.font.sm, tokens.text_secondary, None);
+            top = bio_rect.bottom() + tokens.space.s2;
         }
 
         let body = Rect::new(rect.x, top, rect.w, (rect.bottom() - top).max(0.0));

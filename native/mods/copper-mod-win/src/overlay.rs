@@ -426,6 +426,12 @@ fn build_with(
         overlay.popovers.reset_drag();
         overlay.input.set_focus(None);
         crate::input::reset();
+        // 提示怎么把主界面叫回来：关掉之后屏幕上只剩小组件。
+        overlay.toast = Some(Toast::new(
+            i18n::t_with("reopenHint", &[("key", &crate::hotkey::label())]),
+            toast::ToastKind::Info,
+            time,
+        ));
     }
     overlay.mode = mode;
     let adjusting = mode == Mode::Adjust;
@@ -608,10 +614,21 @@ fn build_with(
 
             if let Some(item) = toast.as_ref() {
                 let tokens = *ctx.tokens;
-                let width = toast::toast_width(&mut ctx, item).min(shell.w - tokens.space.s4 * 2.0);
+                // 正常游戏模式下壳已经收起：提示挂在视口顶部居中，其余模式挂在壳内。
+                let (anchor_x, anchor_w, top) = if mode == Mode::Game {
+                    (viewport.x, viewport.w, viewport.y + MARGIN)
+                } else {
+                    (
+                        shell.x,
+                        shell.w,
+                        shell.y + tokens.space.s4 + tokens.control.h_sm + tokens.space.s2,
+                    )
+                };
+                let width =
+                    toast::toast_width(&mut ctx, item).min((anchor_w - tokens.space.s4 * 2.0).max(0.0));
                 let rect = Rect::new(
-                    shell.x + (shell.w - width) * 0.5,
-                    shell.y + tokens.space.s4 + tokens.control.h_sm + tokens.space.s2,
+                    anchor_x + (anchor_w - width) * 0.5,
+                    top,
                     width,
                     tokens.control.h_sm,
                 );

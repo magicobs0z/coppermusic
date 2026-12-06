@@ -111,6 +111,7 @@ pub static ENTRIES: &[LocaleEntry] = &[
     LocaleEntry { key: "hotkeyToggle", zh_cn: "主界面快捷键", en_us: "Main window hotkey" },
     LocaleEntry { key: "hotkeyRecording", zh_cn: "按下新按键…", en_us: "Press a key..." },
     LocaleEntry { key: "hotkeyCancel", zh_cn: "Esc 取消", en_us: "Esc to cancel" },
+    LocaleEntry { key: "reopenHint", zh_cn: "按 {key} 重新打开主界面", en_us: "Press {key} to reopen the main window" },
     LocaleEntry { key: "settingsCache", zh_cn: "缓存", en_us: "Cache" },
     LocaleEntry { key: "settingsMod", zh_cn: "游戏内模组", en_us: "In-game mod" },
     LocaleEntry { key: "settingsDiagnostics", zh_cn: "诊断", en_us: "Diagnostics" },

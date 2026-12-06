@@ -292,15 +292,20 @@ unsafe extern "system" fn keyboard_hook_proc(
     }
 
     if down {
+        let focus = fresh(&TEXT_FOCUS, &TEXT_FOCUS_AT);
         // 主界面快捷键优先：命中就切换主界面并吃掉这一下（松开事件由成对逻辑吞掉）。
-        if crate::hotkey::handle_key_down(vk, modifiers()) {
+        // 录入新键时无条件生效；平时若输入框持有焦点且绑定的是字符键，则让位给输入。
+        let hotkey_ok = crate::hotkey::is_recording()
+            || !focus
+            || !crate::hotkey::blocks_text(crate::hotkey::current().1);
+        if hotkey_ok && crate::hotkey::handle_key_down(vk, modifiers()) {
             swallowed_keys()
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .insert(vk);
             return LRESULT(1);
         }
-        if !fresh(&TEXT_FOCUS, &TEXT_FOCUS_AT) {
+        if !focus {
             return CallNextHookEx(None, code, wparam, lparam);
         }
         swallowed_keys()

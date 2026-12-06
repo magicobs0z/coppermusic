@@ -101,6 +101,7 @@
   "hotkeyToggle": "主界面快捷键",
   "hotkeyRecording": "按下新按键…",
   "hotkeyCancel": "Esc 取消",
+  "reopenHint": "按 {key} 重新打开主界面",
   "settingsCache": "缓存",
   "settingsMod": "游戏内模组",
   "settingsDiagnostics": "诊断",

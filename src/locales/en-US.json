@@ -101,6 +101,7 @@
   "hotkeyToggle": "Main window hotkey",
   "hotkeyRecording": "Press a key...",
   "hotkeyCancel": "Esc to cancel",
+  "reopenHint": "Press {key} to reopen the main window",
   "settingsCache": "Cache",
   "settingsMod": "In-game mod",
   "settingsDiagnostics": "Diagnostics",
