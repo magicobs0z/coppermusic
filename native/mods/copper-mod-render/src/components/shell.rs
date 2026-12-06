@@ -5,6 +5,7 @@
 //! - 内部承载内容的卡片 = 无阴影、无描边，只靠微色阶区分。
 
 use super::UiCtx;
+use crate::theme::Glass;
 use crate::PaintBlur;
 use crate::Rect;
 
@@ -98,34 +99,66 @@ pub fn inner_card_raised<'a>(
     content(ctx, rect.inset(tokens.space.s2));
 }
 
-/// 液态玻璃面板：游戏内浮层用。模糊背景 + 描边 + 轻阴影。
-pub fn glass_panel<'a>(
+/// 液态玻璃面板：游戏内浮层用。材质参数全部来自令牌的 [`Glass`]，
+/// 组件自己只负责投影、模糊图元与 1 像素描边的顺序。
+///
+/// - 深色玻璃（`glass_dark`）：高斯模糊 + 轻度加深；
+/// - 浅色玻璃（`glass_light`）：高斯模糊 + 白纱，不叠黑。
+pub fn glass<'a>(
     ctx: &mut UiCtx<'a>,
     rect: Rect,
+    style: Glass,
     opacity: f32,
     content: impl FnOnce(&mut UiCtx<'a>, Rect),
 ) {
     let tokens = *ctx.tokens;
     let radius = tokens.radius.lg;
-    ctx.shadow(
-        rect,
-        radius,
-        tokens.shadow.offset_y,
-        tokens.shadow.blur,
-        tokens.shadow.alpha,
-    );
+    let shadow = tokens.shadow_glass;
+    ctx.shadow(rect, radius, shadow.offset_y, shadow.blur, shadow.alpha);
     ctx.list.push_blur(PaintBlur {
         rect,
         radius,
-        frost: 0.55,
-        refraction: 14.0,
-        darken: if tokens.is_dark() { 0.34 } else { 0.12 },
-        tint: tokens.surface,
+        frost: style.frost,
+        refraction: style.refraction,
+        veil: style.veil,
+        tint: style.tint,
         opacity: opacity * ctx.opacity,
         highlight: 0.0,
     });
-    ctx.stroke(rect, radius, 1.0, tokens.border);
+    ctx.stroke(rect, radius, 1.0, style.border);
     content(ctx, rect.inset(tokens.space.s4));
+}
+
+/// 壳内玻璃面板：模糊 + 纱层 + 描边，但不投影（投影属于外层壳）。
+pub fn glass_inset<'a>(
+    ctx: &mut UiCtx<'a>,
+    rect: Rect,
+    style: Glass,
+    opacity: f32,
+    content: impl FnOnce(&mut UiCtx<'a>, Rect),
+) {
+    let tokens = *ctx.tokens;
+    let radius = tokens.radius.lg;
+    ctx.list.push_blur(PaintBlur {
+        rect,
+        radius,
+        frost: style.frost,
+        refraction: style.refraction,
+        veil: style.veil,
+        tint: style.tint,
+        opacity: opacity * ctx.opacity,
+        highlight: 0.0,
+    });
+    ctx.stroke(rect, radius, 1.0, style.border);
+    content(ctx, rect.inset(tokens.space.s4));
+}
+
+/// 无卡片内容的大面积浅阴影：歌词、频谱这类直接压在游戏画面上的内容用它
+/// 与背景分开（不画面板、不叠黑）。
+pub fn soft_backdrop(ctx: &mut UiCtx, rect: Rect) {
+    let tokens = *ctx.tokens;
+    let shadow = tokens.shadow_soft;
+    ctx.shadow(rect, tokens.radius.lg, shadow.offset_y, shadow.blur, shadow.alpha);
 }
 
 #[cfg(test)]
@@ -140,6 +173,7 @@ mod tests {
         let mut content_rect = Rect::new(0.0, 0.0, 0.0, 0.0);
         {
             let mut ctx = harness.ctx(Pointer::idle());
+            let style = ctx.tokens.glass_dark;
             match what {
                 "shell" => page_shell(&mut ctx, rect, |_, inner| content_rect = inner),
                 "large" => large_card(&mut ctx, rect, |_, inner| content_rect = inner),
@@ -147,7 +181,8 @@ mod tests {
                 "raised" => inner_card_raised(&mut ctx, rect, |_, inner| content_rect = inner),
                 "page" => main_page(&mut ctx, rect, |_, inner| content_rect = inner),
                 "title" => title_bar(&mut ctx, rect, "标题", "说明"),
-                _ => glass_panel(&mut ctx, rect, 1.0, |_, inner| content_rect = inner),
+                "soft" => soft_backdrop(&mut ctx, rect),
+                _ => glass(&mut ctx, rect, style, 1.0, |_, inner| content_rect = inner),
             }
         }
         harness.finish(Pointer::idle());
@@ -172,6 +207,13 @@ mod tests {
             assert_eq!(shadows, 0, "{what} 不应有阴影");
             assert_eq!(borders, 0, "{what} 不应有描边");
         }
+    }
+
+    #[test]
+    fn soft_backdrop_is_shadow_only() {
+        let (shadows, borders, _) = build("soft");
+        assert!(shadows > 0, "无卡片内容应有大面积阴影");
+        assert_eq!(borders, 0, "无卡片内容不应有描边");
     }
 
     #[test]
@@ -212,22 +254,51 @@ mod tests {
     }
 
     #[test]
-    fn glass_panel_draws_blur_with_border() {
+    fn glass_draws_blur_with_border() {
         let mut harness = Harness::new();
         let rect = Rect::new(10.0, 10.0, 200.0, 120.0);
         {
             let mut ctx = harness.ctx(Pointer::idle());
-            glass_panel(&mut ctx, rect, 0.9, |_, _| {});
+            let style = ctx.tokens.glass_light;
+            glass(&mut ctx, rect, style, 0.9, |_, _| {});
         }
         harness.finish(Pointer::idle());
         let blur = harness
             .list
             .primitives()
             .iter()
-            .find(|primitive| matches!(primitive, crate::Primitive::Blur(_)));
-        assert!(blur.is_some(), "玻璃面板应产生模糊图元");
-        let (_, borders) = count_shell_layers(&harness.list);
+            .find_map(|primitive| match primitive {
+                crate::Primitive::Blur(blur) => Some(*blur),
+                _ => None,
+            })
+            .expect("玻璃面板应产生模糊图元");
+        assert_eq!(blur.frost, 1.0, "玻璃应是高斯模糊层");
+        assert!(blur.veil < 0.0, "浅色玻璃不叠黑");
+        assert!((blur.opacity - 0.9).abs() < 1e-6);
+        let (shadows, borders) = count_shell_layers(&harness.list);
         assert_eq!(borders, 1);
+        assert!(shadows > 0, "玻璃面板应带投影");
+    }
+
+    #[test]
+    fn dark_glass_veils_the_backdrop() {
+        let mut harness = Harness::new();
+        let rect = Rect::new(10.0, 10.0, 200.0, 120.0);
+        {
+            let mut ctx = harness.ctx(Pointer::idle());
+            let style = ctx.tokens.glass_dark;
+            glass(&mut ctx, rect, style, 1.0, |_, _| {});
+        }
+        let blur = harness
+            .list
+            .primitives()
+            .iter()
+            .find_map(|primitive| match primitive {
+                crate::Primitive::Blur(blur) => Some(*blur),
+                _ => None,
+            })
+            .expect("玻璃面板应产生模糊图元");
+        assert!(blur.veil > 0.0 && blur.veil < 0.3, "深色玻璃只轻度加深");
     }
 
     #[test]

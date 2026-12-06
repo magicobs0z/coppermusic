@@ -187,7 +187,7 @@ float4 PSMain(VSOut input) : SV_TARGET {
 "#;
 
 /// 液态玻璃：采样 soft/frost 两级模糊背景，圆角 SDF 裁切，边缘折射 + 色散、
-/// 染色、加深、饱和度与亮度上限、顶部柔光、扫光和镜面边缘高光。
+/// 纱层（`misc.y` 为正时加深背景，为负时叠白纱）、染色、顶部柔光、扫光与镜面边缘高光。
 pub const HLSL_GLASS_PS: &str = r#"
 Texture2D soft_tex : register(t0);
 Texture2D frost_tex : register(t1);
@@ -252,13 +252,19 @@ float4 PSMain(VSOut input) : SV_TARGET {
     col.g = backdrop(uv + offset, frost).g;
     col.b = backdrop(uv + offset * (1.0 - dispersion), frost).b;
 
-    // 饱和度提升 + 加深 + 亮度上限，保证浅色玻璃上的白字可读。
+    // 饱和度提升；深色玻璃（veil >= 0）加深并压亮度上限，保证白字可读；
+    // 浅色玻璃（veil < 0）只叠一层白纱，不叠黑。
     float luma = dot(col, float3(0.2126, 0.7152, 0.0722));
     col = max(lerp(luma.xxx, col, 1.18), 0.0);
-    col *= (1.0 - saturate(input.misc.y));
-    float luma2 = dot(col, float3(0.2126, 0.7152, 0.0722));
-    if (luma2 > 0.78) {
-        col *= 0.78 / luma2;
+    float veil = input.misc.y;
+    if (veil >= 0.0) {
+        col *= (1.0 - saturate(veil));
+        float luma2 = dot(col, float3(0.2126, 0.7152, 0.0722));
+        if (luma2 > 0.78) {
+            col *= 0.78 / luma2;
+        }
+    } else {
+        col = lerp(col, float3(1.0, 1.0, 1.0), saturate(-veil));
     }
     col = lerp(col, input.color.rgb, saturate(input.color.a));
 
@@ -483,9 +489,14 @@ void main() {
 
     float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
     col = max(mix(vec3(luma), col, 1.18), 0.0);
-    col *= (1.0 - clamp(v_misc.y, 0.0, 1.0));
-    float luma2 = dot(col, vec3(0.2126, 0.7152, 0.0722));
-    if (luma2 > 0.78) col *= 0.78 / luma2;
+    float veil = v_misc.y;
+    if (veil >= 0.0) {
+        col *= (1.0 - clamp(veil, 0.0, 1.0));
+        float luma2 = dot(col, vec3(0.2126, 0.7152, 0.0722));
+        if (luma2 > 0.78) col *= 0.78 / luma2;
+    } else {
+        col = mix(col, vec3(1.0), clamp(-veil, 0.0, 1.0));
+    }
     col = mix(col, v_color.rgb, clamp(v_color.a, 0.0, 1.0));
 
     float fy = clamp((p.y + half_size.y) / max(half_size.y * 2.0, 1.0), 0.0, 1.0);
@@ -561,9 +572,14 @@ void main() {
 
     float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
     col = max(mix(vec3(luma), col, 1.18), 0.0);
-    col *= (1.0 - clamp(v_misc.y, 0.0, 1.0));
-    float luma2 = dot(col, vec3(0.2126, 0.7152, 0.0722));
-    if (luma2 > 0.78) col *= 0.78 / luma2;
+    float veil = v_misc.y;
+    if (veil >= 0.0) {
+        col *= (1.0 - clamp(veil, 0.0, 1.0));
+        float luma2 = dot(col, vec3(0.2126, 0.7152, 0.0722));
+        if (luma2 > 0.78) col *= 0.78 / luma2;
+    } else {
+        col = mix(col, vec3(1.0), clamp(-veil, 0.0, 1.0));
+    }
     col = mix(col, v_color.rgb, clamp(v_color.a, 0.0, 1.0));
 
     float fy = clamp((p.y + half_size.y) / max(half_size.y * 2.0, 1.0), 0.0, 1.0);

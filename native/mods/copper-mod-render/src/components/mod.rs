@@ -11,6 +11,7 @@ pub mod display;
 pub mod shell;
 
 use crate::anim::{AnimId, Animator};
+use crate::icons::Icon;
 use crate::text::{TextRenderer, TextStyle};
 use crate::theme::ThemeTokens;
 use crate::{Color, DrawList, PaintRect, Rect};
@@ -46,6 +47,8 @@ pub struct Pointer {
     pub pressed: bool,
     /// 本帧刚松开。
     pub released: bool,
+    /// 本帧滚轮增量：正值向下滚动。
+    pub wheel: f32,
 }
 
 impl Pointer {
@@ -202,31 +205,56 @@ impl<'a> UiCtx<'a> {
         self.text_line(text, rect.right() - metrics.width, top, size, color, None)
     }
 
-    /// 投影：用多层半透明圆角矩形近似（着色器阴影通道未启用）。
+    /// 投影：只画在矩形外侧的一圈圈圆角环，越远越淡。
+    ///
+    /// 用环而不是整块填充，玻璃面板内部不会被自己的投影压黑（浅色玻璃不能叠黑）。
+    /// 相邻两环各向内多铺半圈，保证环与环之间没有缝；`offset_y` 通过向下多扩一圈
+    /// 实现方向感，环始终落在矩形之外。
     pub fn shadow(&mut self, rect: Rect, radius: f32, offset_y: f32, blur: f32, alpha: f32) {
-        const LAYERS: usize = 6;
+        const RINGS: usize = 12;
         let alpha = alpha * self.opacity;
         if alpha <= 0.0 || blur <= 0.0 {
             return;
         }
-        for layer in 0..LAYERS {
-            let t = (layer + 1) as f32 / LAYERS as f32;
-            let grow = blur * t;
-            let layer_alpha = alpha * (1.0 - t) * (1.0 - t) * 2.0 / LAYERS as f32;
-            if layer_alpha <= 0.002 {
+        let step = blur / RINGS as f32;
+        for ring in 0..RINGS {
+            let grow = step * (ring + 1) as f32;
+            let previous = grow - step;
+            let falloff = 1.0 - previous / blur;
+            let ring_alpha = alpha * falloff * falloff;
+            if ring_alpha <= 0.002 {
                 continue;
             }
-            self.list.push_rect(PaintRect::filled(
-                Rect::new(
+            // 第一环只铺自己那一圈，其余各向内多铺一圈，与前一环衔接。
+            let width = if ring == 0 { step } else { step * 2.0 };
+            let extra = offset_y * (ring + 1) as f32 / RINGS as f32;
+            self.list.push_rect(PaintRect {
+                rect: Rect::new(
                     rect.x - grow,
-                    rect.y - grow + offset_y,
+                    rect.y - grow,
                     rect.w + grow * 2.0,
-                    rect.h + grow * 2.0,
+                    rect.h + grow * 2.0 + extra,
                 ),
-                radius + grow,
-                Color([0.0, 0.0, 0.0, layer_alpha]),
-            ));
+                radius: [radius + grow; 4],
+                color: Color::TRANSPARENT,
+                border_width: width,
+                border_color: Color([0.0, 0.0, 0.0, ring_alpha]),
+                shadow: 0.0,
+            });
         }
+    }
+
+    /// 图标：在矩形内居中绘制，尺寸取短边。
+    pub fn icon(&mut self, icon: Icon, rect: Rect, color: Color) {
+        let size = rect.w.min(rect.h);
+        if size <= 0.0 {
+            return;
+        }
+        let metrics = self.text.icon_metrics(size);
+        let x = rect.x + (rect.w - size) * 0.5;
+        let top = rect.y + (rect.h - metrics.height) * 0.5;
+        let color = self.faded(color);
+        self.text.draw_icon(self.list, icon, x, top, size, color);
     }
 
     /// 纯色圆角矩形。
@@ -327,16 +355,23 @@ pub(crate) mod testing {
         }
     }
 
-    /// 统计图元：返回 (阴影层数, 描边数)。
+    /// 统计图元：返回 (阴影环数, 描边数)。
+    ///
+    /// 投影是纯黑描边环，组件描边用的是令牌色（不会是纯黑），据此区分。
     pub fn count_shell_layers(list: &DrawList) -> (usize, usize) {
         let mut shadows = 0;
         let mut borders = 0;
         for primitive in list.primitives() {
             if let crate::Primitive::Rect(rect) = primitive {
-                if rect.border_width > 0.0 {
-                    borders += 1;
-                } else if rect.color.0[0] == 0.0 && rect.color.0[1] == 0.0 && rect.color.0[2] == 0.0 && rect.color.0[3] > 0.0 {
+                if rect.border_width <= 0.0 {
+                    continue;
+                }
+                let color = rect.border_color.0;
+                let black = color[0] == 0.0 && color[1] == 0.0 && color[2] == 0.0 && color[3] > 0.0;
+                if black {
                     shadows += 1;
+                } else {
+                    borders += 1;
                 }
             }
         }

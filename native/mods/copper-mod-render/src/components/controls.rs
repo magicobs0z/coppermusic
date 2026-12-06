@@ -2,6 +2,7 @@
 
 use super::{UiCtx, WidgetId};
 use crate::anim::{motion, SpringPreset};
+use crate::icons::Icon;
 use crate::{Color, Rect};
 
 /// 按钮层级。
@@ -39,8 +40,17 @@ pub fn button(ctx: &mut UiCtx, id: WidgetId, rect: Rect, label: &str, kind: Butt
     interaction.clicked
 }
 
-/// 圆形按钮：图标位待接入图标包，暂用单字符标签占位。
-pub fn circle_button(ctx: &mut UiCtx, id: WidgetId, rect: Rect, label: &str) -> bool {
+/// 圆形图标按钮：返回本帧是否被点击。
+///
+/// `active` 为真时按强调色填充（开关型按钮的「已开启」状态）。
+pub fn icon_button(
+    ctx: &mut UiCtx,
+    id: WidgetId,
+    rect: Rect,
+    icon: Icon,
+    kind: ButtonKind,
+    active: bool,
+) -> bool {
     let tokens = *ctx.tokens;
     let interaction = ctx.interact(id, rect);
     let scale = ctx.anim.appear(
@@ -57,13 +67,20 @@ pub fn circle_button(ctx: &mut UiCtx, id: WidgetId, rect: Rect, label: &str) -> 
         diameter,
         diameter,
     );
-    ctx.fill(circle, tokens.radius.full, tokens.surface_2);
+    let (fill, color) = if active {
+        (tokens.accent, tokens.accent_foreground)
+    } else {
+        match kind {
+            ButtonKind::Primary => (tokens.accent, tokens.accent_foreground),
+            ButtonKind::Secondary => (tokens.surface_2, tokens.text),
+            ButtonKind::Ghost => (Color::TRANSPARENT, tokens.text_secondary),
+        }
+    };
+    ctx.fill(circle, tokens.radius.full, fill);
     if interaction.hovered {
         ctx.fill(circle, tokens.radius.full, tokens.hover);
     }
-    if !label.is_empty() {
-        ctx.text_centered(label, circle, tokens.font.md, tokens.text);
-    }
+    ctx.icon(icon, circle.inset(diameter * 0.26), color);
     interaction.clicked
 }
 
@@ -186,22 +203,23 @@ pub fn segmented(
     changed
 }
 
-/// 竖排标签页：选中项是一枚强调色胶囊，选中块在标签之间滑动。返回选中项是否变化。
+/// 竖排标签页：图标 + 文本，选中项是一枚强调色胶囊，选中块在标签之间滑动。
+/// 返回选中项是否变化。
 pub fn tab_rail(
     ctx: &mut UiCtx,
     id: WidgetId,
     rect: Rect,
-    labels: &[&str],
+    items: &[(Icon, &str)],
     selected: &mut usize,
 ) -> bool {
-    if labels.is_empty() {
+    if items.is_empty() {
         return false;
     }
     let tokens = *ctx.tokens;
     let item_height = tokens.control.h;
     let step = item_height + tokens.space.s2;
     let mut changed = false;
-    for index in 0..labels.len() {
+    for index in 0..items.len() {
         let item = Rect::new(rect.x, rect.y + step * index as f32, rect.w, item_height);
         let interaction = ctx.interact(id.child(index as u64), item);
         if interaction.clicked && *selected != index {
@@ -216,19 +234,28 @@ pub fn tab_rail(
     let t = ctx.anim.appear(id.anim(1), target, target, SpringPreset::SNAPPY);
     let pill = Rect::new(rect.x, rect.y + step * t, rect.w, item_height);
     ctx.fill(pill, tokens.radius.full, tokens.accent);
-    for (index, label) in labels.iter().enumerate() {
-        let item = Rect::new(
-            rect.x + tokens.space.s3,
-            rect.y + step * index as f32,
-            (rect.w - tokens.space.s3 * 2.0).max(0.0),
-            item_height,
-        );
+    let icon_size = tokens.font.lg;
+    for (index, (icon, label)) in items.iter().enumerate() {
+        let top = rect.y + step * index as f32;
         let color = if index == *selected {
             tokens.accent_foreground
         } else {
             tokens.text_secondary
         };
-        ctx.text_left(label, item, tokens.font.md, color, Some(item.w));
+        let icon_rect = Rect::new(
+            rect.x + tokens.space.s3,
+            top + (item_height - icon_size) * 0.5,
+            icon_size,
+            icon_size,
+        );
+        ctx.icon(*icon, icon_rect, color);
+        let text_rect = Rect::new(
+            icon_rect.right() + tokens.space.s2,
+            top,
+            (rect.right() - icon_rect.right() - tokens.space.s2 - tokens.space.s3).max(0.0),
+            item_height,
+        );
+        ctx.text_left(label, text_rect, tokens.font.md, color, Some(text_rect.w));
     }
     changed
 }
@@ -255,6 +282,7 @@ mod tests {
                 down: true,
                 pressed: true,
                 released: false,
+                wheel: 0.0,
             });
             clicked = button(&mut ctx, WidgetId::new(1), rect, "播放", ButtonKind::Primary);
         }
@@ -264,6 +292,7 @@ mod tests {
             down: true,
             pressed: true,
             released: false,
+            wheel: 0.0,
         });
         {
             let mut ctx = harness.ctx(Pointer {
@@ -272,6 +301,7 @@ mod tests {
                 down: false,
                 pressed: false,
                 released: true,
+                wheel: 0.0,
             });
             clicked = button(&mut ctx, WidgetId::new(1), rect, "播放", ButtonKind::Primary);
         }
@@ -281,6 +311,7 @@ mod tests {
             down: false,
             pressed: false,
             released: true,
+            wheel: 0.0,
         });
         clicked
     }
@@ -306,6 +337,7 @@ mod tests {
                 down: true,
                 pressed: true,
                 released: false,
+                wheel: 0.0,
             });
             switch(&mut ctx, WidgetId::new(2), rect, &mut value);
         }
@@ -315,6 +347,7 @@ mod tests {
             down: true,
             pressed: true,
             released: false,
+            wheel: 0.0,
         });
         {
             let mut ctx = harness.ctx(Pointer {
@@ -323,6 +356,7 @@ mod tests {
                 down: false,
                 pressed: false,
                 released: true,
+                wheel: 0.0,
             });
             switch(&mut ctx, WidgetId::new(2), rect, &mut value);
         }
@@ -342,6 +376,7 @@ mod tests {
                 down: true,
                 pressed: true,
                 released: false,
+                wheel: 0.0,
             });
             assert!(slider(&mut ctx, WidgetId::new(3), rect, &mut value, 0.0, 100.0));
         }
@@ -351,6 +386,7 @@ mod tests {
             down: true,
             pressed: true,
             released: false,
+            wheel: 0.0,
         });
         assert!((value - 75.0).abs() < 0.5, "value = {value}");
     }
@@ -367,6 +403,7 @@ mod tests {
                 down: true,
                 pressed: true,
                 released: false,
+                wheel: 0.0,
             });
             segmented(&mut ctx, WidgetId::new(4), rect, &["顺序", "循环", "随机"], &mut selected);
         }
@@ -376,6 +413,7 @@ mod tests {
             down: true,
             pressed: true,
             released: false,
+            wheel: 0.0,
         });
         {
             let mut ctx = harness.ctx(Pointer {
@@ -384,6 +422,7 @@ mod tests {
                 down: false,
                 pressed: false,
                 released: true,
+                wheel: 0.0,
             });
             assert!(segmented(
                 &mut ctx,
@@ -408,6 +447,7 @@ mod tests {
                 down: true,
                 pressed: true,
                 released: false,
+                wheel: 0.0,
             });
             button(&mut ctx, WidgetId::new(9), rect, "x", ButtonKind::Secondary);
         }
@@ -417,6 +457,7 @@ mod tests {
             down: true,
             pressed: true,
             released: false,
+            wheel: 0.0,
         });
         for _ in 0..30 {
             let mut ctx = harness.ctx(Pointer {
@@ -425,6 +466,7 @@ mod tests {
                 down: true,
                 pressed: false,
                 released: false,
+                wheel: 0.0,
             });
             button(&mut ctx, WidgetId::new(9), rect, "x", ButtonKind::Secondary);
             harness.finish(Pointer {
@@ -433,6 +475,7 @@ mod tests {
                 down: true,
                 pressed: false,
                 released: false,
+                wheel: 0.0,
             });
         }
         let scale = harness.anim.value(WidgetId::new(9).anim(1)).unwrap();
@@ -443,7 +486,12 @@ mod tests {
     fn tab_rail_selects_the_clicked_item() {
         let mut harness = Harness::new();
         let rect = Rect::new(0.0, 0.0, 160.0, 160.0);
-        let labels = ["播放", "歌单", "设置", "调整位置"];
+        let items = [
+            (Icon::Disc3, "播放"),
+            (Icon::ListMusic, "歌单"),
+            (Icon::Settings, "设置"),
+            (Icon::Move, "调整位置"),
+        ];
         let mut selected = 0usize;
         let step = harness.tokens.control.h + harness.tokens.space.s2;
         let inside = (rect.x + 20.0, rect.y + step * 2.0 + 10.0);
@@ -454,8 +502,9 @@ mod tests {
                 down: true,
                 pressed: true,
                 released: false,
+                wheel: 0.0,
             });
-            assert!(!tab_rail(&mut ctx, WidgetId::new(5), rect, &labels, &mut selected));
+            assert!(!tab_rail(&mut ctx, WidgetId::new(5), rect, &items, &mut selected));
         }
         harness.finish(Pointer {
             x: inside.0,
@@ -463,6 +512,7 @@ mod tests {
             down: true,
             pressed: true,
             released: false,
+            wheel: 0.0,
         });
         {
             let mut ctx = harness.ctx(Pointer {
@@ -471,12 +521,13 @@ mod tests {
                 down: false,
                 pressed: false,
                 released: true,
+                wheel: 0.0,
             });
-            assert!(tab_rail(&mut ctx, WidgetId::new(5), rect, &labels, &mut selected));
+            assert!(tab_rail(&mut ctx, WidgetId::new(5), rect, &items, &mut selected));
         }
         harness.finish(Pointer::idle());
         assert_eq!(selected, 2);
-        assert_eq!(harness.input.regions().len(), labels.len(), "每个标签都应登记命中区域");
+        assert_eq!(harness.input.regions().len(), items.len(), "每个标签都应登记命中区域");
     }
 
     #[test]
@@ -494,5 +545,64 @@ mod tests {
             ));
         }
         assert!(harness.list.is_empty());
+    }
+
+    #[test]
+    fn icon_button_draws_a_glyph_and_reports_clicks() {
+        let mut harness = Harness::new();
+        let rect = Rect::new(0.0, 0.0, 36.0, 36.0);
+        let inside = (rect.x + rect.w * 0.5, rect.y + rect.h * 0.5);
+        {
+            let mut ctx = harness.ctx(Pointer {
+                x: inside.0,
+                y: inside.1,
+                down: true,
+                pressed: true,
+                released: false,
+                wheel: 0.0,
+            });
+            assert!(!icon_button(
+                &mut ctx,
+                WidgetId::new(7),
+                rect,
+                Icon::Play,
+                ButtonKind::Primary,
+                false
+            ));
+        }
+        harness.finish(Pointer {
+            x: inside.0,
+            y: inside.1,
+            down: true,
+            pressed: true,
+            released: false,
+            wheel: 0.0,
+        });
+        {
+            let mut ctx = harness.ctx(Pointer {
+                x: inside.0,
+                y: inside.1,
+                down: false,
+                pressed: false,
+                released: true,
+                wheel: 0.0,
+            });
+            assert!(icon_button(
+                &mut ctx,
+                WidgetId::new(7),
+                rect,
+                Icon::Play,
+                ButtonKind::Primary,
+                false
+            ));
+        }
+        harness.finish(Pointer::idle());
+        let texts = harness
+            .list
+            .primitives()
+            .iter()
+            .filter(|primitive| matches!(primitive, crate::Primitive::Text(_)))
+            .count();
+        assert!(texts > 0, "图标应走文本批次");
     }
 }

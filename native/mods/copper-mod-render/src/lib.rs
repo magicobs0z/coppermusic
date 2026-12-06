@@ -5,6 +5,8 @@
 pub mod anim;
 pub mod anchor;
 pub mod components;
+pub mod icons;
+pub mod icons_data;
 pub mod shaders;
 pub mod text;
 pub mod theme;
@@ -141,18 +143,18 @@ pub struct PaintText {
     pub glyphs: Vec<Glyph>,
 }
 
-/// 液态玻璃背景。后端采样两级模糊背景，按圆角 SDF 裁切并做染色、加深、
+/// 液态玻璃背景。后端采样两级模糊背景，按圆角 SDF 裁切并做染色、纱层、
 /// 边缘折射与镜面高光。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PaintBlur {
     pub rect: Rect,
     pub radius: f32,
-    /// 0 = 清透（轻度模糊），1 = 磨砂（重度模糊）。
+    /// 0 = 清透（轻度模糊），1 = 磨砂（高斯模糊层）。
     pub frost: f32,
     /// 边缘折射位移，逻辑像素。
     pub refraction: f32,
-    /// 背景加深强度，0..1。
-    pub darken: f32,
+    /// 纱层强度：正值加深背景（深色玻璃），负值叠白纱（浅色玻璃）。
+    pub veil: f32,
     /// rgb 染色，a 为染色强度。
     pub tint: Color,
     pub opacity: f32,
@@ -192,7 +194,7 @@ pub struct Batch {
 /// UI：`params = (中心 x, 中心 y, 圆角, 边框)`，`extra = (半宽, 半高)`。
 /// 图片：`params = (圆角, 透明度, 中心 x, 中心 y)`，`uv = 图集 UV`。
 /// 玻璃：`params = (中心 x, 中心 y, 圆角, 磨砂)`，`extra = (半宽, 半高)`，
-/// `color = 染色`，`misc = (折射, 加深, 不透明度, 扫光相位)`。
+/// `color = 染色`，`misc = (折射, 纱层, 不透明度, 扫光相位)`。
 ///
 /// `misc` 单独占一个顶点属性，避免玻璃的四个标量挤占图集 UV。
 #[repr(C)]
@@ -348,7 +350,7 @@ impl DrawList {
                             blur.frost,
                         ],
                         [blur.rect.w * 0.5, blur.rect.h * 0.5],
-                        [blur.refraction, blur.darken, blur.opacity, blur.highlight],
+                        [blur.refraction, blur.veil, blur.opacity, blur.highlight],
                         &mut current,
                         &mut batches,
                         BatchKind::Blur,

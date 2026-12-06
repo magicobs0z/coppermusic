@@ -4,6 +4,7 @@
 //! （Windows 下是 DirectWrite）填充；GPU 层只在 `dirty` 时整张上传。
 //! 组件只通过 [`TextRenderer`] 画字，不直接接触图集。
 
+use crate::icons::{self, Icon};
 use crate::{Color, DrawList, Glyph, PaintText, Rect};
 use std::collections::HashMap;
 
@@ -232,7 +233,9 @@ impl TextRenderer {
     pub fn new(rasterizer: Box<dyn GlyphRasterizer>, atlas_size: u32) -> Self {
         Self {
             atlas: Atlas::new(atlas_size),
-            rasterizer,
+            rasterizer: Box::new(IconAware {
+                inner: rasterizer,
+            }),
         }
     }
 
@@ -254,6 +257,30 @@ impl TextRenderer {
             height: self.rasterizer.line_height(size),
             ascent: self.rasterizer.ascent(size),
         }
+    }
+
+    /// 图标的行框度量：与同字号文字一致，图标盒在行框内垂直居中。
+    pub fn icon_metrics(&mut self, size: f32) -> TextMetrics {
+        TextMetrics {
+            width: size,
+            height: self.rasterizer.line_height(size),
+            ascent: self.rasterizer.ascent(size),
+        }
+    }
+
+    /// 画一个图标：`x` / `top` 是行框左上角，图标盒在行框内居中。
+    pub fn draw_icon(
+        &mut self,
+        list: &mut DrawList,
+        icon: Icon,
+        x: f32,
+        top: f32,
+        size: f32,
+        color: Color,
+    ) -> TextMetrics {
+        let mut buffer = [0u8; 4];
+        let text = icon.glyph().encode_utf8(&mut buffer);
+        self.draw(list, text, x, top, TextStyle { size, color }, None)
     }
 
     /// 在 `x` / `top` 处画一行字；`max_width` 超出时截断并加省略号。
@@ -330,6 +357,34 @@ impl TextRenderer {
         self.atlas
             .entry(ch, size, self.rasterizer.as_mut())
             .map_or(size * MISSING_ADVANCE, |entry| entry.advance)
+    }
+}
+
+/// 图标与文字共用同一张图集：私有区码位先交给图标光栅化器，其余交给平台字体。
+struct IconAware {
+    inner: Box<dyn GlyphRasterizer>,
+}
+
+impl GlyphRasterizer for IconAware {
+    fn rasterize(&mut self, ch: char, size: f32) -> Option<RasterizedGlyph> {
+        let Some(icon) = icons::icon_for_char(ch) else {
+            return self.inner.rasterize(ch, size);
+        };
+        let mut glyph = icons::rasterize(icon, size)?;
+        // 图标盒在行框里垂直居中：位图上边 = 行框顶 + (行高 - 字号) / 2，
+        // 换成相对基线的偏移要再减去 ascent。
+        let line_height = self.inner.line_height(size);
+        let ascent = self.inner.ascent(size);
+        glyph.offset_y += ((line_height - size) * 0.5 - ascent).round() as i32;
+        Some(glyph)
+    }
+
+    fn line_height(&mut self, size: f32) -> f32 {
+        self.inner.line_height(size)
+    }
+
+    fn ascent(&mut self, size: f32) -> f32 {
+        self.inner.ascent(size)
     }
 }
 
