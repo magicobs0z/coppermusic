@@ -19,7 +19,8 @@ test("v4 native manifest is valid and declares one backend entrypoint", () => {
   assert.deepEqual(Object.keys(manifest.backend.entrypoints), manifest.platforms);
   assert.equal(manifest.backend.methods.length, 60);
   assert.equal(new Set(manifest.backend.methods).size, 60);
-  assert.deepEqual(manifest.backend.capabilities, []);
+  // 模组只声明游戏内注入能力；不声明 theme:read 等其它宿主能力。
+  assert.deepEqual(manifest.backend.capabilities, ["game:inject"]);
 });
 
 for (const [label, edits] of [
