@@ -494,9 +494,8 @@ unsafe fn render_overlay(this: *mut std::ffi::c_void) {
         });
         let visible = VISIBLE.load(Ordering::Relaxed);
         if !visible {
-            // 覆盖层隐藏时不能继续吞按键：立即释放键盘焦点并丢掉排队的事件。
-            crate::input::set_text_focus(false);
-            let _ = crate::input::take_keys();
+            // 覆盖层隐藏时不能继续吞输入：立即清掉指针覆盖与键盘焦点，并丢掉排队的事件。
+            crate::input::reset();
         }
         IN_RENDER.store(true, Ordering::Relaxed);
         match backend {
@@ -618,6 +617,10 @@ pub fn install_hotkey() {
                 if message.message == WM_HOTKEY {
                     let visible = VISIBLE.load(Ordering::Relaxed);
                     VISIBLE.store(!visible, Ordering::Relaxed);
+                    // 隐藏时立刻放行输入，不等下一帧 Present（游戏暂停时 Present 可能不再调用）。
+                    if visible {
+                        crate::input::reset();
+                    }
                 }
                 let _ = TranslateMessage(&message);
                 let _ = DispatchMessageW(&message);

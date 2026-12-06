@@ -165,6 +165,8 @@ pub extern "C" fn copper_mod_init() -> i32 {
 #[no_mangle]
 pub extern "C" fn copper_mod_shutdown() {
     VISIBLE.store(false, std::sync::atomic::Ordering::Release);
+    // 卸载后钩子可能还在：清掉覆盖状态，避免残留的吞输入。
+    crate::input::reset();
 }
 
 #[cfg(not(windows))]

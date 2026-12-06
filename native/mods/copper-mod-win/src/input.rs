@@ -9,8 +9,9 @@
 
 use copper_mod_render::components::{Key, KeyEvent};
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
+use std::time::Instant;
 
 /// 钩子线程看到的原始指针状态（屏幕坐标）。
 #[derive(Debug, Clone, Copy, Default)]
@@ -27,14 +28,42 @@ struct Raw {
 
 static RAW: OnceLock<Mutex<Raw>> = OnceLock::new();
 static OVER_UI: AtomicBool = AtomicBool::new(false);
+/// `OVER_UI` 最后一次被渲染线程刷新的时刻（毫秒，相对 [`BASE`]）。
+static OVER_UI_AT: AtomicU64 = AtomicU64::new(0);
 /// 本次按下是否被覆盖层吞掉；松开时据此决定是否一起吞掉。
 static SWALLOW_BUTTON: AtomicBool = AtomicBool::new(false);
 /// 是否有输入框持有键盘焦点：焦点在时吞掉按键。
 static TEXT_FOCUS: AtomicBool = AtomicBool::new(false);
+/// `TEXT_FOCUS` 最后一次被渲染线程刷新的时刻（毫秒，相对 [`BASE`]）。
+static TEXT_FOCUS_AT: AtomicU64 = AtomicU64::new(0);
 /// 本帧待处理的按键事件。
 static KEYS: OnceLock<Mutex<Vec<KeyEvent>>> = OnceLock::new();
 /// 已被吞掉按下事件的虚拟键：其松开事件也要吞掉。
 static SWALLOWED_KEYS: OnceLock<Mutex<HashSet<u32>>> = OnceLock::new();
+/// 毫秒计时基准。
+static BASE: OnceLock<Instant> = OnceLock::new();
+
+/// 渲染线程超过这么久没有刷新「指针在 UI 上」「输入框有焦点」，钩子就当作没有：
+/// 覆盖层隐藏、游戏窗口转后台、渲染线程卡住或退出时，都不能继续吞用户输入。
+const STATE_TTL_MS: u64 = 500;
+
+fn now_ms() -> u64 {
+    BASE.get_or_init(Instant::now).elapsed().as_millis() as u64
+}
+
+/// 标记位是否仍然新鲜：为真且最近 [`STATE_TTL_MS`] 内被刷新过。
+fn fresh(flag: &AtomicBool, at: &AtomicU64) -> bool {
+    fresh_at(
+        flag.load(Ordering::Acquire),
+        at.load(Ordering::Acquire),
+        now_ms(),
+    )
+}
+
+/// [`fresh`] 的纯函数部分：便于单元测试。
+fn fresh_at(flag: bool, at: u64, now: u64) -> bool {
+    flag && now.saturating_sub(at) < STATE_TTL_MS
+}
 
 fn raw() -> &'static Mutex<Raw> {
     RAW.get_or_init(|| Mutex::new(Raw::default()))
@@ -51,11 +80,34 @@ fn swallowed_keys() -> &'static Mutex<HashSet<u32>> {
 /// 渲染线程每帧回传：指针是否落在某个组件上。
 pub fn set_pointer_over_ui(over: bool) {
     OVER_UI.store(over, Ordering::Release);
+    OVER_UI_AT.store(now_ms(), Ordering::Release);
 }
 
 /// 渲染线程每帧回传：是否有输入框持有键盘焦点。
 pub fn set_text_focus(focused: bool) {
     TEXT_FOCUS.store(focused, Ordering::Release);
+    TEXT_FOCUS_AT.store(now_ms(), Ordering::Release);
+}
+
+/// 覆盖层隐藏或渲染停止时复位：不能因为上一帧的状态继续吞掉用户输入。
+///
+/// 隐藏覆盖层后渲染线程不再刷新 [`OVER_UI`] / [`TEXT_FOCUS`]，如果只依赖心跳，
+/// 用户在隐藏后的半秒内仍然点不动；这里立即清掉，做到「隐藏即放行」。
+pub fn reset() {
+    OVER_UI.store(false, Ordering::Release);
+    OVER_UI_AT.store(0, Ordering::Release);
+    TEXT_FOCUS.store(false, Ordering::Release);
+    TEXT_FOCUS_AT.store(0, Ordering::Release);
+    SWALLOW_BUTTON.store(false, Ordering::Release);
+    swallowed_keys()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clear();
+    let mut state = raw().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    state.down = false;
+    state.pressed = false;
+    state.released = false;
+    state.wheel = 0.0;
 }
 
 /// 取走本帧累积的按键事件。
@@ -198,9 +250,10 @@ unsafe extern "system" fn mouse_hook_proc(
         }
     }
     // 指针压在组件上时吞掉按键事件：覆盖层吃掉点击，游戏不会误触。
+    // 用带心跳的判断：渲染线程停了、覆盖层隐藏了，钩子必须放行。
     match message {
         WM_LBUTTONDOWN => {
-            if OVER_UI.load(Ordering::Acquire) {
+            if fresh(&OVER_UI, &OVER_UI_AT) {
                 SWALLOW_BUTTON.store(true, Ordering::Release);
                 return LRESULT(1);
             }
@@ -239,7 +292,7 @@ unsafe extern "system" fn keyboard_hook_proc(
     }
 
     if down {
-        if !TEXT_FOCUS.load(Ordering::Acquire) {
+        if !fresh(&TEXT_FOCUS, &TEXT_FOCUS_AT) {
             return CallNextHookEx(None, code, wparam, lparam);
         }
         swallowed_keys()
@@ -368,5 +421,56 @@ pub fn clipboard_text() -> Option<String> {
         });
         let _ = CloseClipboard();
         text
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 心跳过期后钩子必须放行：这是「隐藏覆盖层后整个屏幕点不动」的根因防线。
+    #[test]
+    fn stale_flags_stop_swallowing_input() {
+        let now = 10_000u64;
+        // 刚刷新过：吞输入。
+        assert!(fresh_at(true, now - 100, now));
+        // 超过 TTL：放行。
+        assert!(!fresh_at(true, now - STATE_TTL_MS, now));
+        assert!(!fresh_at(true, now - STATE_TTL_MS - 1, now));
+        // 标记本身就是 false：放行。
+        assert!(!fresh_at(false, now, now));
+        // 时间戳为 0（从未刷新）：放行。
+        assert!(!fresh_at(true, 0, now));
+    }
+
+    #[test]
+    fn reset_releases_every_swallow_state() {
+        set_pointer_over_ui(true);
+        set_text_focus(true);
+        SWALLOW_BUTTON.store(true, Ordering::Release);
+        swallowed_keys()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(0x41);
+        {
+            let mut state = raw().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            state.down = true;
+            state.pressed = true;
+            state.wheel = 1.0;
+        }
+
+        reset();
+
+        assert!(!fresh(&OVER_UI, &OVER_UI_AT));
+        assert!(!fresh(&TEXT_FOCUS, &TEXT_FOCUS_AT));
+        assert!(!SWALLOW_BUTTON.load(Ordering::Acquire));
+        assert!(swallowed_keys()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_empty());
+        let state = *raw().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        assert!(!state.down);
+        assert!(!state.pressed);
+        assert_eq!(state.wheel, 0.0);
     }
 }
