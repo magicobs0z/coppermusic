@@ -103,12 +103,6 @@ impl HostInjector {
         }
     }
 
-    /// 拉取内核主题令牌表（`theme.get`）。宿主不支持或未声明能力时返回错误，
-    /// 调用方保留模组内置令牌。
-    pub async fn theme_tokens(&self) -> PlayerResult<Value> {
-        self.call("theme.get", json!({})).await
-    }
-
     pub async fn refresh_status(&self) {
         match self
             .call("game.inject.status", json!({ "platform": platform_id() }))

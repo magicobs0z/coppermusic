@@ -14,7 +14,7 @@ pub use layout::{flags, lyric_flags, ops, quality, repeat, status};
 pub use layout::{
     CommandV1, CoverImage, LyricLineData, QueueItemSnapshot, StateSnapshot, COMMAND_BYTES,
     COMMAND_MAGIC, COMMAND_OPS, COMMAND_SLOTS, COVER_BYTES, COVER_MAGIC, LYRIC_BYTES, LYRIC_MAGIC,
-    RING_BYTES, STATE_BYTES, STATE_MAGIC, THEME_BYTES, THEME_MAGIC,
+    RING_BYTES, STATE_BYTES, STATE_MAGIC,
 };
 pub use memory::{MemoryChannel, MEMORY_BYTES};
 pub use ring::{RingConsumer, RingProducer};

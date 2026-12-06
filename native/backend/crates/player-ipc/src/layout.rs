@@ -10,7 +10,6 @@ pub const STATE_MAGIC: u32 = u32::from_le_bytes(*b"CPST");
 pub const COMMAND_MAGIC: u32 = u32::from_le_bytes(*b"CPCM");
 pub const LYRIC_MAGIC: u32 = u32::from_le_bytes(*b"CPLY");
 pub const COVER_MAGIC: u32 = u32::from_le_bytes(*b"CPCV");
-pub const THEME_MAGIC: u32 = u32::from_le_bytes(*b"CPTH");
 pub const PROTOCOL_VERSION: u16 = 1;
 
 /// 状态块大小。头部 560 B + 64 条队列 × 228 B = 15152 B，向上取整到 16 KiB。
@@ -25,8 +24,6 @@ pub const RING_BYTES: usize = 128 + COMMAND_SLOTS * COMMAND_BYTES;
 pub const LYRIC_BYTES: usize = 512 * 1024;
 /// 4 MiB 像素 + 64 B 头部余量，保证 1024×1024 BGRA 可完整写入。
 pub const COVER_BYTES: usize = 4 * 1024 * 1024 + 64;
-/// 主题块：内核下发的令牌 JSON 原文，16 KiB 足够容纳完整语义令牌表。
-pub const THEME_BYTES: usize = 16 * 1024;
 
 const STATE_QUEUE_OFFSET: usize = 560;
 const QUEUE_ITEM_BYTES: usize = 228;
@@ -499,90 +496,6 @@ pub unsafe fn read_cover(base: *const u8) -> Option<(u64, CoverImage)> {
     None
 }
 
-// ---------------------------------------------------------------- theme
-
-const THEME_REVISION_OFFSET: usize = 16;
-const THEME_LEN_OFFSET: usize = 24;
-const THEME_JSON_OFFSET: usize = 32;
-const THEME_JSON_BYTES: usize = THEME_BYTES - THEME_JSON_OFFSET;
-
-/// 写入主题块。`json` 是内核 `theme.get` 的原文；超长或缓冲区过小返回 false。
-pub fn encode_theme(dst: &mut [u8], revision: u64, json: &str) -> bool {
-    if dst.len() < THEME_BYTES {
-        return false;
-    }
-    let bytes = json.as_bytes();
-    if bytes.len() > THEME_JSON_BYTES {
-        return false;
-    }
-    // 保留 seq（8..16）。
-    dst[..8].fill(0);
-    dst[16..THEME_BYTES].fill(0);
-    put_u32(dst, 0, THEME_MAGIC);
-    put_u16(dst, 4, PROTOCOL_VERSION);
-    put_u16(dst, 6, 0);
-    put_u64(dst, THEME_REVISION_OFFSET, revision);
-    put_u32(dst, THEME_LEN_OFFSET, bytes.len() as u32);
-    dst[THEME_JSON_OFFSET..THEME_JSON_OFFSET + bytes.len()].copy_from_slice(bytes);
-    true
-}
-
-pub fn decode_theme(src: &[u8]) -> Option<(u64, String)> {
-    if src.len() < THEME_BYTES || get_u32(src, 0) != THEME_MAGIC {
-        return None;
-    }
-    if get_u16(src, 4) != PROTOCOL_VERSION {
-        return None;
-    }
-    let len = get_u32(src, THEME_LEN_OFFSET) as usize;
-    if len > THEME_JSON_BYTES {
-        return None;
-    }
-    let json = String::from_utf8_lossy(&src[THEME_JSON_OFFSET..THEME_JSON_OFFSET + len]).into_owned();
-    Some((get_u64(src, THEME_REVISION_OFFSET), json))
-}
-
-/// # Safety
-/// `base` 必须指向至少 [`THEME_BYTES`] 字节、8 字节对齐的可写映射。
-pub unsafe fn write_theme(base: *mut u8, revision: u64, json: &str) -> bool {
-    let seq = seqlock::begin_write(base, STATE_SEQ_OFFSET);
-    let dst = std::slice::from_raw_parts_mut(base, THEME_BYTES);
-    let ok = encode_theme(dst, revision, json);
-    seqlock::end_write(base, STATE_SEQ_OFFSET, seq);
-    ok
-}
-
-/// # Safety
-/// `base` 必须指向至少 [`THEME_BYTES`] 字节、8 字节对齐的可读映射。
-pub unsafe fn read_theme(base: *const u8) -> Option<(u64, String)> {
-    for _ in 0..3 {
-        let seq = seqlock::begin_read(base, STATE_SEQ_OFFSET)?;
-        let src = std::slice::from_raw_parts(base, THEME_BYTES);
-        let decoded = decode_theme(src);
-        if seqlock::end_read(base, STATE_SEQ_OFFSET, seq) {
-            return decoded;
-        }
-    }
-    None
-}
-
-/// 只读修订号：渲染线程每帧调用，避免在主题未变时反复拷贝 JSON。
-///
-/// # Safety
-/// `base` 必须指向至少 [`THEME_BYTES`] 字节、8 字节对齐的可读映射。
-pub unsafe fn theme_revision(base: *const u8) -> Option<u64> {
-    for _ in 0..3 {
-        let seq = seqlock::begin_read(base, STATE_SEQ_OFFSET)?;
-        let src = std::slice::from_raw_parts(base, THEME_BYTES);
-        let valid = get_u32(src, 0) == THEME_MAGIC && get_u16(src, 4) == PROTOCOL_VERSION;
-        let revision = get_u64(src, THEME_REVISION_OFFSET);
-        if seqlock::end_read(base, STATE_SEQ_OFFSET, seq) {
-            return valid.then_some(revision);
-        }
-    }
-    None
-}
-
 // ---------------------------------------------------------------- helpers
 
 fn truncate_utf8(value: &str, max: usize) -> &str {
@@ -871,41 +784,5 @@ mod tests {
             bgra: vec![0u8; 8192 * 2048],
         };
         assert!(!encode_cover(&mut bytes, 1, &too_wide));
-    }
-
-    #[test]
-    fn theme_roundtrip_and_bounds() {
-        assert_eq!(THEME_BYTES, 16 * 1024);
-        let json = r##"{"mode":"dark","accent":"#c97b3d"}"##;
-        let mut bytes = vec![0u8; THEME_BYTES];
-        assert!(encode_theme(&mut bytes, 7, json));
-        assert_eq!(&bytes[0..4], b"CPTH");
-        let (revision, decoded) = decode_theme(&bytes).unwrap();
-        assert_eq!(revision, 7);
-        assert_eq!(decoded, json);
-
-        let mut storage = vec![0u64; (THEME_BYTES + 7) / 8];
-        let base = storage.as_mut_ptr() as *mut u8;
-        unsafe {
-            assert!(write_theme(base, 3, json));
-            assert_eq!(theme_revision(base), Some(3));
-            assert_eq!(read_theme(base).unwrap().1, json);
-            assert!(write_theme(base, 4, json));
-            assert_eq!(theme_revision(base), Some(4));
-        }
-
-        let oversize = "x".repeat(THEME_JSON_BYTES + 1);
-        assert!(!encode_theme(&mut bytes, 8, &oversize));
-        assert!(!encode_theme(&mut vec![0u8; 64], 8, json));
-    }
-
-    #[test]
-    fn theme_revision_is_none_before_first_publish() {
-        let storage = vec![0u64; (THEME_BYTES + 7) / 8];
-        let base = storage.as_ptr() as *const u8;
-        unsafe {
-            assert_eq!(theme_revision(base), None);
-            assert!(read_theme(base).is_none());
-        }
     }
 }

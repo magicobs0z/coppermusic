@@ -50,24 +50,6 @@ impl ChannelTransport {
         }
     }
 
-    /// 主题令牌 JSON 原文与修订号；后端没有主题段时为 `None`。
-    pub fn read_theme(&self) -> Option<(u64, String)> {
-        match self {
-            Self::Memory(channel) => channel.read_theme(),
-            #[cfg(windows)]
-            Self::Win(client) => client.read_theme(),
-        }
-    }
-
-    /// 只读修订号，渲染线程每帧调用。
-    pub fn theme_revision(&self) -> Option<u64> {
-        match self {
-            Self::Memory(channel) => channel.theme_revision(),
-            #[cfg(windows)]
-            Self::Win(client) => client.theme_revision(),
-        }
-    }
-
     /// 等待状态事件；`timeout == 0` 表示只检查当前事件。
     pub fn wait_state(&self, timeout: Duration) -> bool {
         match self {

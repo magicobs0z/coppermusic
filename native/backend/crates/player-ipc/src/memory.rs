@@ -5,7 +5,7 @@
 
 use crate::layout::{
     self, CommandV1, CoverImage, LyricLineData, StateSnapshot, COVER_BYTES, LYRIC_BYTES,
-    RING_BYTES, STATE_BYTES, THEME_BYTES,
+    RING_BYTES, STATE_BYTES,
 };
 use crate::ring::{RingConsumer, RingProducer, RING_LAYOUT_BYTES};
 use std::cell::UnsafeCell;
@@ -16,8 +16,7 @@ pub const STATE_OFFSET: usize = 0;
 pub const RING_OFFSET: usize = STATE_OFFSET + STATE_BYTES;
 pub const LYRIC_OFFSET: usize = RING_OFFSET + RING_BYTES;
 pub const COVER_OFFSET: usize = LYRIC_OFFSET + LYRIC_BYTES;
-pub const THEME_OFFSET: usize = COVER_OFFSET + COVER_BYTES;
-pub const MEMORY_BYTES: usize = THEME_OFFSET + THEME_BYTES;
+pub const MEMORY_BYTES: usize = COVER_OFFSET + COVER_BYTES;
 
 struct MemoryInner {
     data: UnsafeCell<Box<[u64]>>,
@@ -230,23 +229,6 @@ impl MemoryChannel {
     pub fn read_cover(&self) -> Option<(u64, CoverImage)> {
         unsafe { layout::read_cover(self.inner.base().add(COVER_OFFSET)) }
     }
-
-    pub fn publish_theme(&self, revision: u64, json: &str) -> bool {
-        let ok =
-            unsafe { layout::write_theme(self.inner.base().add(THEME_OFFSET), revision, json) };
-        if ok {
-            self.signal_state();
-        }
-        ok
-    }
-
-    pub fn read_theme(&self) -> Option<(u64, String)> {
-        unsafe { layout::read_theme(self.inner.base().add(THEME_OFFSET)) }
-    }
-
-    pub fn theme_revision(&self) -> Option<u64> {
-        unsafe { layout::theme_revision(self.inner.base().add(THEME_OFFSET)) }
-    }
 }
 
 #[cfg(test)]
@@ -320,15 +302,5 @@ mod tests {
         let (hash, decoded) = channel.read_cover().unwrap();
         assert_eq!(hash, 9);
         assert_eq!(decoded.bgra, vec![1, 2, 3, 4]);
-    }
-
-    #[test]
-    fn theme_roundtrip_and_revision_probe() {
-        let channel = MemoryChannel::create();
-        let client = channel.attach();
-        assert_eq!(client.theme_revision(), None);
-        assert!(channel.publish_theme(5, r#"{"mode":"light"}"#));
-        assert_eq!(client.theme_revision(), Some(5));
-        assert_eq!(client.read_theme().unwrap().1, r#"{"mode":"light"}"#);
     }
 }

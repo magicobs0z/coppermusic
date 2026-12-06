@@ -38,6 +38,6 @@ fn manifest_declares_the_native_backend_contract() {
         .iter()
         .map(|value| value.as_str().expect("能力名必须是字符串"))
         .collect();
-    assert_eq!(capabilities, ["game:inject", "theme:read"]);
+    assert_eq!(capabilities, ["game:inject"]);
     assert_eq!(manifest["frontend"]["sdk_version"], 1);
 }

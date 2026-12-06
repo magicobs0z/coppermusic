@@ -9,7 +9,7 @@ use player_domain::ChannelDescriptor;
 use player_ipc::MemoryChannel;
 use player_ipc::{
     stable_hash64, CommandV1, CoverImage, LyricLineData, StateSnapshot, COMMAND_SLOTS, COVER_BYTES,
-    LYRIC_BYTES, RING_BYTES, STATE_BYTES, THEME_BYTES,
+    LYRIC_BYTES, RING_BYTES, STATE_BYTES,
 };
 use std::collections::VecDeque;
 use std::sync::Mutex;
@@ -70,11 +70,6 @@ impl ChannelServer {
 
     pub fn publish_cover(&self, track_hash: u64, image: &CoverImage) -> bool {
         self.backend.publish_cover(track_hash, image)
-    }
-
-    /// 发布内核主题令牌 JSON；`revision` 由调用方单调递增。
-    pub fn publish_theme(&self, revision: u64, json: &str) -> bool {
-        self.backend.publish_theme(revision, json)
     }
 
     /// 阻塞等待一条通过 token 校验的命令。
@@ -170,15 +165,6 @@ impl Backend {
         }
     }
 
-    fn publish_theme(&self, revision: u64, json: &str) -> bool {
-        match self {
-            #[cfg(not(windows))]
-            Backend::Memory(channel) => channel.publish_theme(revision, json),
-            #[cfg(windows)]
-            Backend::Win(channel) => channel.publish_theme(revision, json),
-        }
-    }
-
     fn wait_commands(&self, timeout: Duration) -> Vec<CommandV1> {
         match self {
             #[cfg(not(windows))]
@@ -215,14 +201,12 @@ fn descriptor_for(token: &str) -> ChannelDescriptor {
         command_name: format!("{prefix}.cmd"),
         lyric_name: format!("{prefix}.lyric"),
         cover_name: format!("{prefix}.cover"),
-        theme_name: Some(format!("{prefix}.theme")),
         command_event_name: Some(format!("{event_name}.cmd")),
         event_name,
         state_bytes: STATE_BYTES as u32,
         command_slots: COMMAND_SLOTS as u32,
         lyric_bytes: LYRIC_BYTES as u32,
         cover_bytes: COVER_BYTES as u32,
-        theme_bytes: THEME_BYTES as u32,
     }
 }
 
@@ -243,8 +227,6 @@ mod tests {
         assert_eq!(descriptor.command_slots as usize, COMMAND_SLOTS);
         assert_eq!(descriptor.lyric_bytes as usize, LYRIC_BYTES);
         assert_eq!(descriptor.cover_bytes as usize, COVER_BYTES);
-        assert_eq!(descriptor.theme_bytes as usize, THEME_BYTES);
-        assert!(descriptor.theme_name.is_some());
         assert_ne!(descriptor.event_name, descriptor.command_event_name());
         assert_eq!(server.token_hash(), stable_hash64("token-123"));
     }

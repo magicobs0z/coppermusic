@@ -8,7 +8,7 @@ use player_domain::ChannelDescriptor;
 use player_ipc::{
     ring::{RingConsumer, RING_LAYOUT_BYTES},
     CommandV1, CoverImage, LyricLineData, StateSnapshot, COVER_BYTES, LYRIC_BYTES, RING_BYTES,
-    STATE_BYTES, THEME_BYTES,
+    STATE_BYTES,
 };
 use std::sync::Mutex;
 use windows::core::{w, PCWSTR};
@@ -106,7 +106,6 @@ pub struct WinChannel {
     _command: Mapping,
     lyric: Mapping,
     cover: Mapping,
-    theme: Mapping,
     state_event: HANDLE,
     command_event: HANDLE,
     consumer: Mutex<RingConsumer>,
@@ -121,11 +120,6 @@ impl WinChannel {
         let command = Mapping::create(&descriptor.command_name, RING_BYTES)?;
         let lyric = Mapping::create(&descriptor.lyric_name, LYRIC_BYTES)?;
         let cover = Mapping::create(&descriptor.cover_name, COVER_BYTES)?;
-        let theme_name = descriptor
-            .theme_name
-            .as_deref()
-            .ok_or_else(|| "通道描述缺少主题映射名".to_owned())?;
-        let theme = Mapping::create(theme_name, THEME_BYTES)?;
         let state_event = create_event(&descriptor.event_name, true)?;
         let command_event = create_event(&descriptor.command_event_name(), false)?;
         let consumer = unsafe { RingConsumer::new(command.ptr()) };
@@ -135,7 +129,6 @@ impl WinChannel {
             _command: command,
             lyric,
             cover,
-            theme,
             state_event,
             command_event,
             consumer: Mutex::new(consumer),
@@ -162,14 +155,6 @@ impl WinChannel {
 
     pub fn publish_cover(&self, track_hash: u64, image: &CoverImage) -> bool {
         let ok = unsafe { player_ipc::layout::write_cover(self.cover.ptr(), track_hash, image) };
-        if ok {
-            self.signal_state();
-        }
-        ok
-    }
-
-    pub fn publish_theme(&self, revision: u64, json: &str) -> bool {
-        let ok = unsafe { player_ipc::layout::write_theme(self.theme.ptr(), revision, json) };
         if ok {
             self.signal_state();
         }

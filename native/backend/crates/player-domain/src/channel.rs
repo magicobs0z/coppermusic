@@ -14,9 +14,6 @@ pub struct ChannelDescriptor {
     pub command_name: String,
     pub lyric_name: String,
     pub cover_name: String,
-    /// 主题块映射名。缺省表示后端没有主题段（模组回退内置令牌表）。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub theme_name: Option<String>,
     /// 状态/歌词/封面更新使用的自动重置事件。
     pub event_name: String,
     /// 命令可读事件（自动重置）。缺省时客户端按 `eventName + ".cmd"` 约定。
@@ -26,8 +23,6 @@ pub struct ChannelDescriptor {
     pub command_slots: u32,
     pub lyric_bytes: u32,
     pub cover_bytes: u32,
-    #[serde(default)]
-    pub theme_bytes: u32,
 }
 
 impl ChannelDescriptor {

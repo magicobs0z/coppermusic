@@ -1,6 +1,6 @@
 //! 游戏内覆盖层场景：主界面（固定）+ 歌词浮层（可拖动、自适应锚点）。
 //!
-//! 所有视觉元素都通过标准组件库绘制，颜色与圆角来自内核令牌；主界面不可拖动，
+//! 所有视觉元素都通过标准组件库绘制，颜色与圆角来自模组内置令牌表；主界面不可拖动，
 //! 歌词浮层可拖动，松手后按最近边吸附，位置持久化到 `ui-layout.json`。
 
 use copper_mod_core::ModCore;
@@ -29,9 +29,6 @@ const ID_LYRIC_PANEL: WidgetId = WidgetId::new(6);
 
 struct Overlay {
     tokens: ThemeTokens,
-    theme_from: ThemeTokens,
-    theme_to: ThemeTokens,
-    theme_t: f32,
     anim: Animator,
     input: InputState,
     lyric_anchor: Anchor,
@@ -50,9 +47,6 @@ fn state() -> &'static Mutex<Overlay> {
         let now = Instant::now();
         Mutex::new(Overlay {
             tokens: ThemeTokens::dark(),
-            theme_from: ThemeTokens::dark(),
-            theme_to: ThemeTokens::dark(),
-            theme_t: 1.0,
             anim: Animator::new(),
             input: InputState::new(),
             lyric_anchor: load_layout().unwrap_or(Anchor::TOP_LEFT),
@@ -130,7 +124,6 @@ pub fn build(core: Option<&ModCore>, width: f32, height: f32) -> DrawList {
     let time = now.duration_since(overlay.clock).as_secs_f32();
     overlay.anim.tick(dt);
     overlay.input.begin_frame();
-    update_theme(overlay, core, dt);
 
     if let Some(core) = core {
         core.refresh();
@@ -303,25 +296,6 @@ fn draw_main(
             }
         }
     });
-}
-
-fn update_theme(overlay: &mut Overlay, core: Option<&ModCore>, dt: f32) {
-    let target = core
-        .and_then(ModCore::theme)
-        .and_then(|payload| ThemeTokens::from_kernel(&payload.json))
-        .unwrap_or(overlay.theme_to);
-    if target != overlay.theme_to {
-        overlay.theme_from = overlay.tokens;
-        overlay.theme_to = target;
-        overlay.theme_t = 0.0;
-    }
-    if overlay.theme_t < 1.0 {
-        let duration = (overlay.theme_to.duration.base / 1000.0).max(0.016);
-        overlay.theme_t = (overlay.theme_t + dt / duration).min(1.0);
-        overlay.tokens = overlay.theme_from.lerp(&overlay.theme_to, overlay.theme_t);
-    } else {
-        overlay.tokens = overlay.theme_to;
-    }
 }
 
 fn layout_path() -> Option<PathBuf> {
