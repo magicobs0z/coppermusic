@@ -1,6 +1,8 @@
 import { Music } from "@lucide/vue";
 import { createApp, defineComponent, h, type App } from "vue";
 import PlayerShell from "./components/PlayerShell.vue";
+import ModuleSettings from "./ModuleSettings.vue";
+import { createPreferences } from "./preferences";
 import TitleBarEntry from "./components/TitleBarEntry.vue";
 import enUS from "./locales/en-US.json";
 import zhCN from "./locales/zh-CN.json";
@@ -55,6 +57,9 @@ function mountTitlebarEntry(host: CopperHostSdkV1, session: PlayerSession): () =
 export const activate: ActivateAddonV1 = (host) => {
   host.onCleanup(host.i18n.register({ "en-US": enUS, "zh-CN": zhCN }));
 
+  const preferences = createPreferences(host.getCapability("storage", 1));
+  void preferences.load();
+  host.onCleanup(host.ui.addSettingsSection({ id: "interface", title: () => host.i18n.t("settingsTitle"), component: defineComponent({ name: "CopperPlayerSettings", setup: () => () => h(ModuleSettings, { host, preferences }) }) }));
   const session = createPlayerSession(host);
   host.onCleanup(() => session.dispose());
   // 后端在第一次 system.hello 时懒启动；激活阶段就握手，
@@ -70,7 +75,7 @@ export const activate: ActivateAddonV1 = (host) => {
     icon: Music,
     component: defineComponent({
       name: "CopperPlayerPage",
-      setup: () => () => h(PlayerShell, { host, session }),
+      setup: () => () => h(PlayerShell, { host, session, preferences }),
     }),
   }));
 };

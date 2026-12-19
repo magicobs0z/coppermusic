@@ -3,6 +3,7 @@ import { ref } from "vue";
 import { useTrackActions } from "../composables/useTrackActions";
 import type { CopperHostSdkV1 } from "../sdk/hostSdkV1";
 import type { PlayerSession } from "../stores";
+import type { Preferences } from "../preferences";
 import type { NavIntent, TabId } from "../types/ui";
 import { describeError } from "../utils/error";
 import ChartsView from "../views/ChartsView.vue";
@@ -20,6 +21,7 @@ import TabRail from "./TabRail.vue";
 const props = defineProps<{
   host: CopperHostSdkV1;
   session: PlayerSession;
+  preferences: Preferences;
 }>();
 
 const t = props.host.i18n.t;
@@ -36,7 +38,7 @@ function navigate(next: Omit<NavIntent, "nonce">): void {
 </script>
 
 <template>
-  <div class="cp-root cp-shell">
+  <div class="cp-root cp-shell" :class="{ 'cp-shell--compact': preferences.density.value === 'compact' }">
     <TabRail :host="host" :session="session" :active="tab" @select="tab = $event" />
 
     <div class="cp-main">

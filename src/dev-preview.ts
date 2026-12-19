@@ -1,5 +1,5 @@
 // 独立布局预览（npm run dev）：没有启动器与原生后端，用假后端与内存存储顶替。
-import { createApp, h, ref } from "vue";
+import { createApp, defineComponent, h, ref } from "vue";
 import { createMockBackend } from "./dev/mockBackend";
 import { activate } from "./register";
 import type { AddonJson, AddonRouteV1, CopperHostSdkV1 } from "./sdk/hostSdkV1";
@@ -20,10 +20,30 @@ const getCapability = ((name: string) => {
     return {
       async get(key: string) { return memory.get(key) ?? null; },
       async set(key: string, value: AddonJson) { memory.set(key, value); },
+      async remove(key: string) { return memory.delete(key); },
+      async list(prefix = "") { return [...memory.keys()].filter(key => key.startsWith(prefix)); },
     };
   }
   return undefined;
 }) as CopperHostSdkV1["getCapability"];
+
+const PreviewSegmented = defineComponent({
+  props: {
+    modelValue: { type: String, default: "" },
+    options: { type: Array, default: () => [] },
+    disabled: Boolean,
+  },
+  emits: ["update:modelValue"],
+  setup(props, { emit }) {
+    return () => h("div", { role: "group" }, (props.options as { value: string; label: string }[]).map(option =>
+      h("button", {
+        type: "button",
+        "aria-pressed": option.value === props.modelValue,
+        disabled: props.disabled,
+        onClick: () => emit("update:modelValue", option.value),
+      }, option.label)));
+  },
+});
 
 const host: CopperHostSdkV1 = {
   sdkVersion: 1,
@@ -31,8 +51,10 @@ const host: CopperHostSdkV1 = {
   onCleanup(fn) { cleanup.push(fn); },
   getCapability,
   ui: {
+    components: { CoSegmented: PreviewSegmented },
+    registerExtension() { return () => {}; },
     addRoute(value) { route = value; return () => { route = undefined; }; },
-    addSettingsSection() { throw new Error("Settings sections are unavailable in the standalone preview"); },
+    addSettingsSection() { return () => {}; },
     titlebarTarget,
   },
   i18n: {

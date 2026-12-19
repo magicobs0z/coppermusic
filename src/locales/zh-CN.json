@@ -219,5 +219,10 @@
   "cacheCleared": "缓存已清理",
   "loginFailed": "登录失败",
   "loginUnsupported": "没有支持登录的音源",
-  "vipBadge": "会员"
+  "vipBadge": "会员",
+  "settingsTitle": "播放器界面",
+  "densityComfortable": "舒适",
+  "densityCompact": "紧凑",
+  "densityHint": "调整模块页面的间距密度；设置保存在模块自己的存储中。",
+  "densitySaveError": "保存失败，已保留之前的界面设置。"
 }

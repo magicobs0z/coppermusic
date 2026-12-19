@@ -431,3 +431,6 @@
     transition-duration: 0.001ms !important;
   }
 }
+
+.cp-shell--compact .cp-main { --cp-compact-row: 0.78; }
+.cp-shell--compact .cp-scroll { padding-top: calc(var(--copper-space-3) * .75); }

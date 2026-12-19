@@ -219,5 +219,10 @@
   "cacheCleared": "Cache cleared",
   "loginFailed": "Login failed",
   "loginUnsupported": "No source supports login",
-  "vipBadge": "VIP"
+  "vipBadge": "VIP",
+  "settingsTitle": "Player interface",
+  "densityComfortable": "Comfortable",
+  "densityCompact": "Compact",
+  "densityHint": "Adjust spacing in the player. The choice is stored in this module’s own storage.",
+  "densitySaveError": "Could not save the choice. The previous interface setting is still active."
 }
