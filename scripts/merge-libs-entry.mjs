@@ -58,7 +58,7 @@ function main() {
   // 分片文件可能尚不存在（该字母段首次收录），此时创建空分片骨架。
   const shard = existsSync(shardPath)
     ? JSON.parse(readFileSync(shardPath, "utf8"))
-    : { modules: [] };
+    : { schema_version: 1, generated_at: entry.published_at, range: shardRel.split("/").at(-1).slice(0, -5), modules: [] };
 
   if (!Array.isArray(shard.modules)) {
     fail(`${shardRel} 的 modules 字段不是数组，拒绝写入以免破坏 cgl-libs 结构`);
