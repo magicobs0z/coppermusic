@@ -54,12 +54,18 @@ jobs:
           node scripts/validate-release-assets.mjs --tag "$RELEASE_TAG" --gh-json release-assets.json
           node scripts/validate-release-assets.mjs --tag "$RELEASE_TAG" --dir dist-package
 
+      - name: 生成目录 PNG 图标
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y librsvg2-bin
+          rsvg-convert -w 96 -h 96 --keep-aspect-ratio assets/icon.svg -o catalog-icon.png
+
       - name: 生成 cgl-libs 收录条目与 PR 正文
         env:
           RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: |
           node scripts/build-libs-entry.mjs --tag "$RELEASE_TAG" \
-            --assets-json release-assets.json --dir dist-package --out .submit
+            --assets-json release-assets.json --dir dist-package --catalog-icon catalog-icon.png --out .submit
 
       - name: 检出 cgl-libs
         uses: actions/checkout@v4
@@ -68,8 +74,11 @@ jobs:
           token: ${{ secrets.CGL_LIBS_TOKEN }}
           path: cgl-libs
 
-      - name: 写入条目到目标分片（按 id 整体替换）
-        run: node scripts/merge-libs-entry.mjs --entry .submit/entry.json --shard-file ".submit/shard.txt" --libs cgl-libs
+      - name: 写入投稿源分片与图标
+        run: |
+          node scripts/merge-libs-entry.mjs --entry .submit/entry.json --shard-file .submit/shard.txt --libs cgl-libs
+          mkdir -p cgl-libs/assets/icons
+          cp .submit/icons/*.png cgl-libs/assets/icons/
 
       - name: 开 PR（幂等：同分支已存在 PR 则更新）
         uses: peter-evans/create-pull-request@v6

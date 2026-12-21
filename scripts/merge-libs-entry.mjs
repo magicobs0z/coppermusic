@@ -50,15 +50,15 @@ function main() {
   if (CI_OWNED.has(shardRel)) {
     fail(`目标分片 ${shardRel} 由 cgl-libs CI 生成，禁止手工写入`);
   }
-  if (!shardRel.startsWith("modules/") || !shardRel.endsWith(".json")) {
-    fail(`分片路径不符合契约（应为 modules/<range>.json）：${shardRel}`);
+  if (!/^modules\/source\/(0-9|a-b|c-d|e-g|h-l|m-o|p-r|s-u|v-z)\.json$/.test(shardRel)) {
+    fail(`分片路径不符合契约（应为 modules/source/<range>.json）：${shardRel}`);
   }
 
   const shardPath = join(libsAbs, shardRel);
   // 分片文件可能尚不存在（该字母段首次收录），此时创建空分片骨架。
   const shard = existsSync(shardPath)
     ? JSON.parse(readFileSync(shardPath, "utf8"))
-    : { schema_version: "1", modules: [] };
+    : { modules: [] };
 
   if (!Array.isArray(shard.modules)) {
     fail(`${shardRel} 的 modules 字段不是数组，拒绝写入以免破坏 cgl-libs 结构`);

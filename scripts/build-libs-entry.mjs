@@ -16,13 +16,12 @@
 //   node scripts/build-libs-entry.mjs --dry-run                       # 本地预览（不联网）
 //   node scripts/build-libs-entry.mjs --dry-run --dir dist-package    # 用本地资产
 //   node scripts/build-libs-entry.mjs --tag v0.1.0 --assets-json <gh-release.json> --dir dist-package --out .submit
-//   node scripts/build-libs-entry.mjs --check-idempotent --existing cgl-libs/modules/<range>.json
+//   node scripts/build-libs-entry.mjs --check-idempotent --existing cgl-libs/modules/source/<range>.json
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 import {
-  PACKAGE_EXT,
   REPO_ROOT,
   checksumFileName,
   displayPath,
@@ -37,18 +36,12 @@ import {
 
 const args = parseArgs(process.argv.slice(2));
 
-/** 分片归属：按 i18n_namespace 首字符判定（见 docs/cgl-models.md 2.10）。 */
-function shardOf(namespace) {
-  const first = namespace[0];
-  if (/[0-9]/.test(first)) return "modules/0-9.json";
-  if (/[a-z]/.test(first)) {
-    // 字母范围段：与 cgl-libs 2.1 的切分一致（每两字母一段，a-b / c-d / ...）。
-    const index = first.charCodeAt(0) - 97;
-    const lo = String.fromCharCode(97 + Math.floor(index / 2) * 2);
-    const hi = String.fromCharCode(97 + Math.floor(index / 2) * 2 + 1);
-    return `modules/${lo}-${hi}.json`;
+/** 与 cgl-libs 投稿源分片规则一致：按扩展 ID 首字符，而不是语言命名空间。 */
+function shardOf(id) {
+  for (const range of ["0-9", "a-b", "c-d", "e-g", "h-l", "m-o", "p-r", "s-u", "v-z"]) {
+    if (id[0] >= range[0] && id[0] <= range[2]) return `modules/source/${range}.json`;
   }
-  return "modules/_other.json";
+  fail(`无法按扩展 ID 分片：${id}`);
 }
 
 /** author.contact：优先 url，缺失取 email；二者皆缺即提审失败（审核红线第 5 条）。 */
@@ -157,6 +150,7 @@ function main() {
         size = local.size;
       }
     } else {
+      if (releaseAssets) fail(`正式 Release 缺少平台 ${platform} 的资产 ${assetName}`);
       const local = localAssetInfo(platform, localDir);
       if (!local) {
         fail(
@@ -172,6 +166,12 @@ function main() {
     assets.push({ platform, url, mirrors: [], size, sha256 });
   }
 
+  const iconPath = args.get("catalog-icon");
+  if (releaseAssets && !iconPath) fail("正式投稿必须提供 --catalog-icon <PNG>");
+  const iconBytes = iconPath ? readFileSync(resolve(iconPath)) : null;
+  if (iconBytes && (iconBytes.length < 24 || iconBytes.length > 32768 || iconBytes.subarray(0, 8).toString("hex") !== "89504e470d0a1a0a")) {
+    fail("目录图标必须是 32 KiB 以内的 PNG");
+  }
   const entry = {
     id: manifest.id,
     i18n_namespace: manifest.i18n_namespace,
@@ -191,8 +191,8 @@ function main() {
     api_version: manifest.api_version,
     icon: {
       path: `assets/icons/${manifest.id}.png`,
-      sha256: null,
-      size: null,
+      sha256: iconBytes ? sha256File(resolve(iconPath)) : null,
+      size: iconBytes?.length ?? null,
     },
     assets,
     permissions: manifest.permissions ?? [],
@@ -203,7 +203,7 @@ function main() {
     yank_reason: null,
   };
 
-  const shard = shardOf(manifest.i18n_namespace);
+  const shard = shardOf(manifest.id);
   const prBody = buildPrBody(manifest, entry, contact.from, shard);
 
   if (args.has("dry-run") || !args.get("out")) {
@@ -215,6 +215,10 @@ function main() {
 
   const outDir = resolve(REPO_ROOT, args.get("out"));
   mkdirSync(outDir, { recursive: true });
+  if (iconBytes) {
+    mkdirSync(join(outDir, "icons"), { recursive: true });
+    writeFileSync(join(outDir, "icons", manifest.id + ".png"), iconBytes);
+  }
   writeFileSync(join(outDir, "entry.json"), `${JSON.stringify(entry, null, 2)}\n`, "utf8");
   writeFileSync(join(outDir, "pr-body.md"), prBody, "utf8");
   writeFileSync(

@@ -48,6 +48,6 @@ COPPER_BACKEND_EXE=native/backend/target/x86_64-pc-windows-msvc/release/copper-p
 
 ## 清单与权限
 
-[module.json](module.json) 使用 `schema_version: "4"`，声明一个 Windows x64 原生后端入口与 60 个后端方法；`permissions` 为 `[]`。扫码 cookie 由后端用 Windows DPAPI 加密存放在模块数据目录，不使用宿主凭据库。`backend.capabilities` 暂为 `[]`：游戏内注入需要宿主先扩展 `game:inject` 授权，未扩展前后端返回 `HOST_UNSUPPORTED`。
+[module.json](module.json) 使用 `schema_version: "4"`，声明一个 Windows x64 原生后端入口与 60 个后端方法；`permissions` 声明 `network`，用于访问音乐服务。扫码 cookie 由后端用 Windows DPAPI 加密存放在模块数据目录，不使用宿主凭据库。`backend.capabilities` 声明 `game:inject`，浮层功能需由兼容宿主单独授权。
 
 本模块以 [GPL-3.0-or-later](LICENSE) 分发；洛雪音乐 AM（Apache-2.0）、DangoMusic（GPL-3.0）等第三方声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)；未签名与公开发布边界见 [DISTRIBUTION_NOTICE.md](DISTRIBUTION_NOTICE.md)。

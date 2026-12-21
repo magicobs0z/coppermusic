@@ -99,7 +99,7 @@
     ],
     "capabilities": ["game:inject"]
   },
-  "permissions": [],
+  "permissions": ["network"],
   "icon": "assets/icon.svg",
   "category": "utility",
   "keywords": [
@@ -108,6 +108,6 @@
     "音乐",
     "播放器"
   ],
-  "homepage": "https://github.com/copper-lamp/cgl-modles",
+  "homepage": "https://github.com/magicobs0z/coppermusic",
   "changelog": "CHANGELOG.md"
 }
